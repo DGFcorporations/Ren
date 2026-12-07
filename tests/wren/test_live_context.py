@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -122,3 +123,43 @@ def test_live_snapshotter_get_chat_non_none_and_skips_escaping_paths():
         assert snap._get_chat() is not None
         files = snap.read_current_files(["../outside.txt", "ok.txt"])
         assert [f["path"] for f in files] == ["ok.txt"]
+
+
+def test_live_context_refuses_explicit_secret_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        refused = [
+            "credentials.json",
+            "id_rsa",
+            "id_ed25519",
+            ".secrets",
+            ".env.production",
+            "private.pem",
+            "private.key",
+            "bundle.p12",
+            "bundle.keystore",
+        ]
+        for name in refused:
+            (root / name).write_text("secret", encoding="utf-8")
+        (root / "notes.md").write_text("safe", encoding="utf-8")
+        snap = live_context.LiveContextSnapshotter(workspace_root=root)
+
+        files = snap.read_current_files(["notes.md", *refused])
+
+        assert [item["path"] for item in files] == ["notes.md"]
+
+
+def test_live_context_discovery_skips_secret_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "notes.md").write_text("safe", encoding="utf-8")
+        os.utime(root / "notes.md", (1, 1))
+        for index, name in enumerate(["credentials.json", "id_rsa", "private.pem"], start=2):
+            path = root / name
+            path.write_text("secret", encoding="utf-8")
+            os.utime(path, (index, index))
+        snap = live_context.LiveContextSnapshotter(workspace_root=root)
+
+        files = snap.read_current_files()
+
+        assert [item["path"] for item in files] == ["notes.md"]

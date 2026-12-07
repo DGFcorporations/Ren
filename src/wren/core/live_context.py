@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from wren.bridge.workspace import WorkspaceError, resolve_workspace_path
+
 IGNORED_DIRS = {".git", ".venv", "__pycache__", "node_modules", ".pilot-data", ".pytest_cache"}
 MAX_FILE_BYTES = 12_000
 MAX_RECENT_FILES = 8
@@ -75,10 +77,10 @@ class LiveContextSnapshotter:
         return self._chat
 
     def _safe_resolve(self, rel_path: str) -> Path:
-        candidate = (self.workspace / rel_path).resolve()
-        if candidate != self.workspace and self.workspace not in candidate.parents:
-            raise LiveContextError(f"Path escapes WREN_WORKSPACE: {rel_path}")
-        return candidate
+        try:
+            return resolve_workspace_path(self.workspace, rel_path)
+        except WorkspaceError as exc:
+            raise LiveContextError(str(exc)) from exc
 
     def read_current_files(self, file_paths: list[str] | None = None) -> list[dict]:
         """Read explicit file paths or the most recently modified workspace files."""
@@ -110,8 +112,9 @@ class LiveContextSnapshotter:
                     continue
                 p = Path(root) / name
                 try:
-                    candidates.append((p.stat().st_mtime, p))
-                except OSError:
+                    resolved = self._safe_resolve(str(p.relative_to(self.workspace)))
+                    candidates.append((resolved.stat().st_mtime, resolved))
+                except (LiveContextError, OSError, ValueError):
                     continue
         candidates.sort(key=lambda item: item[0], reverse=True)
         return [item[1] for item in candidates[:limit]]
