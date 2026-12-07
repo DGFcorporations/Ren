@@ -1,78 +1,171 @@
-"""Per-agent bearer tokens for Ren's remote surfaces.
-
-The master token (auth-token file / WREN_AUTH_TOKEN) keeps full access and
-resolves as agent "master". Additional agents get their own tokens in
-~/.config/wren/agent-tokens.json (env WREN_AGENT_TOKENS overrides):
-
-    {
-      "tok_aaa": {"name": "bart", "scopes": ["*"]},
-      "tok_bbb": {"name": "q",    "scopes": ["read"]}
-    }
-
-Scopes gate MCP tool classes: "read" allows read-only tools (status, screen,
-files list/read, memory recall, handoff list); every other tool requires "*"
-or "write". Unknown tokens resolve to None (rejected upstream as 401).
-"""
+"""Installation-bound identities and explicit authority for Ren's remote surfaces."""
 from __future__ import annotations
 
 import json
 import os
+import secrets
 from pathlib import Path
 
-# Tool names that mutate workstation state or speak — anything NOT in this set
-# is read-only and allowed for "read"-scoped agents.
-WRITE_TOOLS = {
-    "ren_converse", "ren_dictate", "ren_paste_commit", "ren_browser",
-    "ren_files", "ren_set_mode", "ren_memory_remember", "ren_memory_forget",
-    "ren_handoff_create", "ren_handoff_claim", "ren_handoff_complete",
-    "ren_speak",
+from wren.core.identity import (
+    derive_installation_id,
+    derive_principal_id,
+    validate_installation_key,
+)
+
+TOKEN_SCHEMA_VERSION = 1
+VALID_SCOPES = {"read", "write", "research", "approve", "admin", "*"}
+
+READ_TOOLS = {
+    "ren_status",
+    "ren_screen_read",
+    "ren_paste_preview",
+    "ren_memory_recall",
+    "ren_handoff_list",
+    "ren_live_context",
+    "ren_work_actions",
+    "ren_work_status",
+    "ren_work_poll",
+    "ren_work_approvals",
+    "ren_work_route",
+    "ren_visual_query",
+    "ren_converse",
+    "ren_live_converse",
 }
-# ren_files is dual-mode; op=write is checked separately in dispatch.
+WRITE_TOOLS = {
+    "ren_dictate",
+    "ren_paste_commit",
+    "ren_browser",
+    "ren_set_mode",
+    "ren_agent_hello",
+    "ren_memory_remember",
+    "ren_memory_forget",
+    "ren_handoff_create",
+    "ren_handoff_claim",
+    "ren_handoff_complete",
+    "ren_speak",
+    "ren_work_begin",
+    "ren_work_cancel",
+}
+APPROVE_TOOLS = {"ren_work_resolve"}
+ADMIN_TOOLS = {"ren_work_policy"}
+KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS | APPROVE_TOOLS | ADMIN_TOOLS | {
+    "ren_files",
+    "ren_live_history",
+}
 READ_FILE_OPS = {"list", "read"}
 
 
 def _tokens_path() -> Path:
-    return Path(
-        os.environ.get(
-            "WREN_AGENT_TOKENS", str(Path.home() / ".config" / "wren" / "agent-tokens.json")
-        )
-    )
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "wren" / "agent-tokens.json"
+
+
+def _valid_operation(tool: str, args: dict) -> bool:
+    if tool == "ren_files":
+        return args.get("op") in READ_FILE_OPS | {"write"}
+    if tool == "ren_live_history":
+        return args.get("op", "get") in {"get", "clear"}
+    if tool == "ren_work_policy":
+        return isinstance(args.get("get"), bool)
+    return True
+
+
+def _load_payload() -> dict:
+    try:
+        payload = json.loads(_tokens_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def load_agent_tokens() -> dict:
-    try:
-        data = json.loads(_tokens_path().read_text())
-        return data if isinstance(data, dict) else {}
-    except Exception:
+    payload = _load_payload()
+    tokens = payload.get("tokens")
+    if payload.get("schema_version") != TOKEN_SCHEMA_VERSION or not isinstance(tokens, dict):
         return {}
+    return tokens
+
+
+def _identity(name: str, scopes: list[str], installation_id: str, principal_id: str) -> dict:
+    return {
+        "principal_id": principal_id,
+        "name": name,
+        "scopes": scopes,
+        "installation_id": installation_id,
+    }
 
 
 def resolve_agent(token: str | None, master_token: str | None) -> dict | None:
-    """Map a bearer token to an agent identity {'name','scopes'} or None."""
     if not token:
         return None
-    import secrets
-
+    payload = _load_payload()
+    key = validate_installation_key(principals_exist=_tokens_path().exists())
+    installation_id = derive_installation_id(key)
     if master_token and secrets.compare_digest(token, master_token):
-        return {"name": "master", "scopes": ["*"]}
-    for tok, meta in load_agent_tokens().items():
-        if secrets.compare_digest(token, str(tok)):
-            name = str(meta.get("name") or "agent").lower()
-            scopes = meta.get("scopes") or ["*"]
-            return {"name": name, "scopes": list(scopes)}
+        return _identity("master", ["*"], installation_id, derive_principal_id(key, token))
+
+    tokens = payload.get("tokens")
+    if (
+        payload.get("schema_version") != TOKEN_SCHEMA_VERSION
+        or not isinstance(tokens, dict)
+        or not isinstance(payload.get("installation_id"), str)
+        or not secrets.compare_digest(payload["installation_id"], installation_id)
+    ):
+        return None
+
+    for candidate, meta in tokens.items():
+        if not isinstance(candidate, str) or not secrets.compare_digest(token, candidate):
+            continue
+        if not isinstance(meta, dict):
+            return None
+        name = meta.get("name")
+        scopes = meta.get("scopes")
+        principal_id = meta.get("principal_id")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if (
+            not isinstance(scopes, list)
+            or not scopes
+            or any(not isinstance(scope, str) or scope not in VALID_SCOPES for scope in scopes)
+        ):
+            return None
+        if not isinstance(principal_id, str) or not secrets.compare_digest(
+            principal_id, derive_principal_id(key, token)
+        ):
+            return None
+        return _identity(name.lower(), scopes, installation_id, principal_id)
     return None
 
 
 def tool_allowed(agent: dict | None, tool: str, args: dict | None = None) -> bool:
-    """Scope check: '*' or 'write' agents can call anything; 'read' agents are
-    limited to read-only tools (and read-only ren_files ops)."""
-    if agent is None:
+    if agent is None or tool not in KNOWN_TOOLS:
         return False
     scopes = set(agent.get("scopes") or [])
-    if "*" in scopes or "write" in scopes:
-        return True
-    if "read" not in scopes:
+    call_args = args or {}
+    if not _valid_operation(tool, call_args):
         return False
-    if tool == "ren_files":
-        return (args or {}).get("op") in READ_FILE_OPS
-    return tool not in WRITE_TOOLS
+    if "*" in scopes:
+        return True
+    if "read" in scopes:
+        if tool in READ_TOOLS:
+            return True
+        if tool == "ren_files":
+            return call_args.get("op") in READ_FILE_OPS
+        if tool == "ren_live_history":
+            return call_args.get("op", "get") == "get"
+        if tool == "ren_work_policy":
+            return call_args.get("get") is True
+        return False
+    if "write" in scopes:
+        if tool in WRITE_TOOLS:
+            return True
+        if tool == "ren_files":
+            return call_args.get("op") == "write"
+        if tool == "ren_live_history":
+            return call_args.get("op") == "clear"
+        return False
+    if "approve" in scopes:
+        return tool in APPROVE_TOOLS
+    if "admin" in scopes:
+        return tool in ADMIN_TOOLS and call_args.get("get") is False
+    return False

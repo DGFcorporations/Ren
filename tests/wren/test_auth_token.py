@@ -6,8 +6,18 @@ import stat
 
 from fastapi.testclient import TestClient
 
+from wren.core.auth import resolve_agent
 from wren.core.controller import WrenController
 from wren.ui.orb_preview import RETIRED_TOKEN_SHA256, create_app, get_network_ips, resolve_auth_token
+
+
+def test_fresh_master_token_resolves_without_existing_principals(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    agent = resolve_agent("fresh-master-token", "fresh-master-token")
+    assert agent is not None
+    assert agent["name"] == "master"
+    assert agent["scopes"] == ["*"]
+    assert len(agent["principal_id"]) == 64
 
 
 def test_token_file_is_private_and_stable(tmp_path, monkeypatch):

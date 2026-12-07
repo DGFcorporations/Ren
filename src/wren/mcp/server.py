@@ -318,6 +318,7 @@ TOOLS = [
                     "enum": [
                         "queued", "running", "awaiting_approval", "approved", "executing",
                         "completed", "cancelled", "failed", "denied", "expired",
+                        "uncertain", "interrupted",
                     ],
                 },
                 "limit": {"type": "integer"},
@@ -698,7 +699,14 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
                     return controller.agentwork.verify.paste_receipt()
 
                 if args.get("action_id"):
-                    return controller.agentwork.execute_after_approval(args["action_id"], _paste, verify)
+                    return controller.agentwork.execute_after_approval(
+                        args["action_id"],
+                        _paste,
+                        verify,
+                        tool=name,
+                        args=args,
+                        agent=(current_agent.get() or {}).get("name"),
+                    )
                 if args.get("confirm") is not True:
                     return _run_execute(
                         controller, name, args, _paste,
@@ -729,7 +737,14 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
                 op = args.get("op")
                 mutating = op in {"click", "type", "move", "scroll"}
                 if args.get("action_id"):
-                    return controller.agentwork.execute_after_approval(args["action_id"], _browser, verify)
+                    return controller.agentwork.execute_after_approval(
+                        args["action_id"],
+                        _browser,
+                        verify,
+                        tool=name,
+                        args=args,
+                        agent=(current_agent.get() or {}).get("name"),
+                    )
                 if mutating and args.get("confirm") is not True:
                     return _run_execute(
                         controller, name, args, _browser,
@@ -768,7 +783,14 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
                         )
 
                     if args.get("action_id"):
-                        return controller.agentwork.execute_after_approval(args["action_id"], _write, verify)
+                        return controller.agentwork.execute_after_approval(
+                            args["action_id"],
+                            _write,
+                            verify,
+                            tool=name,
+                            args=args,
+                            agent=(current_agent.get() or {}).get("name"),
+                        )
                     if args.get("confirm") is not True and not args.get("approval_id"):
                         return _run_execute(
                             controller, name, args, _write,

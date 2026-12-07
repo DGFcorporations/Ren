@@ -15,6 +15,28 @@ def test_controller():
     return controller
 
 
+def test_loopback_websocket_requires_local_cookie_and_origin(test_controller):
+    app = create_app(test_controller)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        with pytest.raises(WebSocketDisconnect) as missing:
+            with client.websocket_connect(
+                "/ws/connect", headers={"origin": "http://127.0.0.1"}
+            ):
+                pass
+        assert missing.value.code == 1008
+
+        client.get("/")
+        with pytest.raises(WebSocketDisconnect) as no_origin:
+            with client.websocket_connect("/ws/connect"):
+                pass
+        assert no_origin.value.code == 1008
+
+        with client.websocket_connect(
+            "/ws/connect", headers={"origin": "http://127.0.0.1"}
+        ) as ws:
+            assert ws.receive_json()["type"] == "handshake"
+
+
 def test_get_connect_api(test_controller):
     app = create_app(test_controller)
     client = TestClient(app)
@@ -161,3 +183,32 @@ def test_nonloopback_websocket_auth(test_controller):
     ) as ws:
         msg = ws.receive_json()
         assert msg["type"] == "handshake"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://evil.example",
+        "https://testserver",
+        "http://testserver:8000",
+        "null",
+    ],
+)
+def test_websocket_rejects_untrusted_origin(test_controller, origin):
+    app = create_app(test_controller, auth_token="test-secret-token")
+    client = TestClient(app)
+
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/connect", headers={"origin": origin}):
+            pass
+    assert exc_info.value.code == 1008
+
+
+def test_websocket_accepts_same_origin(test_controller):
+    app = create_app(test_controller, auth_token="test-secret-token")
+    client = TestClient(app)
+
+    with client.websocket_connect(
+        "/ws/connect", headers={"origin": "http://testserver"}
+    ) as ws:
+        assert ws.receive_json()["type"] == "handshake"

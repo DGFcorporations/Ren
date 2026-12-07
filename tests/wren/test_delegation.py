@@ -9,12 +9,50 @@ from fastapi.testclient import TestClient
 
 from wren.core.auth import resolve_agent, tool_allowed
 from wren.core.controller import WrenController
+from wren.core.identity import derive_installation_id, derive_principal_id, load_or_create_installation_key
+from wren.mcp.server import TOOLS
 from wren.memory.store import MemoryStore
 from wren.ui.orb_preview import create_app
 
 MCP_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
+}
+
+READ_TOOL_CASES = {
+    "ren_status": {},
+    "ren_screen_read": {},
+    "ren_paste_preview": {},
+    "ren_memory_recall": {},
+    "ren_handoff_list": {},
+    "ren_live_context": {},
+    "ren_work_actions": {},
+    "ren_work_status": {},
+    "ren_work_poll": {},
+    "ren_work_approvals": {},
+    "ren_work_route": {},
+    "ren_visual_query": {},
+    "ren_converse": {},
+    "ren_live_converse": {},
+    "ren_files": {"op": "read"},
+    "ren_live_history": {"op": "get"},
+    "ren_work_policy": {"get": True},
+}
+WRITE_TOOLS = {
+    "ren_dictate",
+    "ren_paste_commit",
+    "ren_browser",
+    "ren_set_mode",
+    "ren_agent_hello",
+    "ren_memory_remember",
+    "ren_memory_forget",
+    "ren_handoff_create",
+    "ren_handoff_claim",
+    "ren_handoff_complete",
+    "ren_speak",
+    "ren_work_begin",
+    "ren_work_cancel",
+    "ren_work_resolve",
 }
 
 
@@ -214,14 +252,33 @@ def test_mcp_speak_calls_tts(controller, monkeypatch):
 # ---------------- per-agent scoped tokens ----------------
 
 def test_resolve_agent_and_scopes(tmp_path, monkeypatch):
-    tok_file = tmp_path / "agent-tokens.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    key = load_or_create_installation_key(tmp_path / "wren", principals_exist=False)
+    installation_id = derive_installation_id(key)
+    tok_file = tmp_path / "wren" / "agent-tokens.json"
     tok_file.write_text(json.dumps({
-        "btok": {"name": "bart", "scopes": ["*"]},
-        "qtok": {"name": "q", "scopes": ["read"]},
+        "schema_version": 1,
+        "installation_id": installation_id,
+        "tokens": {
+            "btok": {
+                "name": "bart",
+                "scopes": ["*"],
+                "principal_id": derive_principal_id(key, "btok"),
+            },
+            "qtok": {
+                "name": "q",
+                "scopes": ["read"],
+                "principal_id": derive_principal_id(key, "qtok"),
+            },
+        },
     }))
-    monkeypatch.setenv("WREN_AGENT_TOKENS", str(tok_file))
-    assert resolve_agent("btok", "master") == {"name": "bart", "scopes": ["*"]}
-    assert resolve_agent("qtok", "master")["name"] == "q"
+    assert resolve_agent("btok", "master") == {
+        "principal_id": derive_principal_id(key, "btok"),
+        "name": "bart",
+        "scopes": ["*"],
+        "installation_id": installation_id,
+    }
+    assert resolve_agent("qtok", "master")["principal_id"] == derive_principal_id(key, "qtok")
     assert resolve_agent("master", "master")["scopes"] == ["*"]
     assert resolve_agent("nope", "master") is None
 
@@ -235,11 +292,60 @@ def test_resolve_agent_and_scopes(tmp_path, monkeypatch):
     assert tool_allowed({"name": "b", "scopes": ["*"]}, "ren_speak")
 
 
+def test_every_registered_mcp_tool_is_classified():
+    assert {tool["name"] for tool in TOOLS} == set(READ_TOOL_CASES) | WRITE_TOOLS
+
+
+@pytest.mark.parametrize("tool,args", READ_TOOL_CASES.items())
+def test_read_scope_allows_explicit_read_tools(tool, args):
+    assert tool_allowed({"name": "q", "scopes": ["read"]}, tool, args)
+
+
+@pytest.mark.parametrize("tool", sorted(WRITE_TOOLS))
+def test_read_scope_denies_write_tools(tool):
+    assert not tool_allowed({"name": "q", "scopes": ["read"]}, tool, {})
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("ren_files", {"op": "write"}),
+        ("ren_files", {}),
+        ("ren_live_history", {"op": "clear"}),
+        ("ren_live_history", {"op": "unknown"}),
+        ("ren_work_policy", {"get": False}),
+        ("ren_work_policy", {}),
+    ],
+)
+def test_read_scope_denies_mutating_or_unknown_operations(tool, args):
+    assert not tool_allowed({"name": "q", "scopes": ["read"]}, tool, args)
+
+
+def test_read_scope_denies_unknown_tools_and_write_scope_is_not_admin():
+    read_agent = {"name": "q", "scopes": ["read"]}
+    assert not tool_allowed(read_agent, "ren_future_tool", {})
+    writer = {"name": "writer", "scopes": ["write"]}
+    assert not tool_allowed(writer, "ren_future_tool", {})
+    assert not tool_allowed(writer, "ren_work_resolve", {})
+    assert not tool_allowed(writer, "ren_work_policy", {"get": False})
+
+
 def test_scoped_agent_token_end_to_end(tmp_path, monkeypatch, controller):
     """A 'read' agent token: read tools pass, mutating tools and REST 403."""
-    tok_file = tmp_path / "agent-tokens.json"
-    tok_file.write_text(json.dumps({"qtok": {"name": "q", "scopes": ["read"]}}))
-    monkeypatch.setenv("WREN_AGENT_TOKENS", str(tok_file))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    key = load_or_create_installation_key(tmp_path / "wren", principals_exist=False)
+    tok_file = tmp_path / "wren" / "agent-tokens.json"
+    tok_file.write_text(json.dumps({
+        "schema_version": 1,
+        "installation_id": derive_installation_id(key),
+        "tokens": {
+            "qtok": {
+                "name": "q",
+                "scopes": ["read"],
+                "principal_id": derive_principal_id(key, "qtok"),
+            },
+        },
+    }))
     # cf-connecting-ip forces the non-loopback auth path in the middleware.
     q_headers = {**MCP_HEADERS, "cf-connecting-ip": "203.0.113.9",
                  "authorization": "Bearer qtok"}

@@ -24,6 +24,58 @@ def mock_controller():
     return controller
 
 
+def test_anonymous_surface_and_local_cookie_boundary(mock_controller):
+    app = create_app(mock_controller)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        index = client.get("/")
+        assert index.status_code == 200
+        cookie = index.headers["set-cookie"]
+        assert "HttpOnly" in cookie
+        assert "SameSite=strict" in cookie
+        assert "Domain=" not in cookie
+        assert client.get("/api/status").status_code == 200
+
+        anonymous = TestClient(app, base_url="http://127.0.0.1")
+        assert anonymous.get("/api/status").status_code == 401
+        assert anonymous.get("/api/orb-texture").status_code in {200, 204}
+        assert anonymous.get("/api/status", headers={"x-forwarded-for": "203.0.113.10"}).status_code == 401
+        assert anonymous.get("/", headers={"host": "evil.example"}).status_code == 401
+
+
+def test_local_cookie_requires_exact_origin_for_mutation(mock_controller):
+    app = create_app(mock_controller)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.get("/")
+        assert client.post("/api/mode", json={"mode": "agent"}).status_code == 403
+        assert client.post(
+            "/api/mode",
+            json={"mode": "agent"},
+            headers={"origin": "https://evil.example"},
+        ).status_code == 403
+        response = client.post(
+            "/api/mode",
+            json={"mode": "agent"},
+            headers={"origin": "http://127.0.0.1"},
+        )
+        assert response.status_code == 200
+        assert mock_controller.mode == "agent"
+
+
+def test_local_cookie_is_rejected_for_proxied_or_nonloopback_requests(mock_controller):
+    app = create_app(mock_controller)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        client.get("/")
+        cookie = client.cookies.get("wren_local")
+        assert cookie
+        headers = {"cookie": f"wren_local={cookie}"}
+        proxied = client.get(
+            "/api/status", headers={**headers, "x-forwarded-for": "203.0.113.10"}
+        )
+        remote = client.get("/api/status", headers={**headers, "host": "203.0.113.10"})
+        assert proxied.status_code == 401
+        assert remote.status_code == 401
+
+
 def test_index_page(mock_controller):
     app = create_app(mock_controller)
     client = TestClient(app)

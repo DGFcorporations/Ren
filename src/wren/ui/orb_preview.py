@@ -13,6 +13,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -55,11 +56,70 @@ _PROXY_HEADERS = (
     "x-forwarded-proto",
     "x-real-ip",
 )
+LOCAL_COOKIE_NAME = "wren_local"
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
 def has_proxy_headers(headers) -> bool:
     """True when the request arrived through a forwarding proxy."""
     return any(name in headers for name in _PROXY_HEADERS)
+
+
+def is_exact_loopback_request(request: Request) -> bool:
+    client_host = request.client.host if request.client else None
+    return (
+        client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+        and request.url.hostname in _LOOPBACK_HOSTS
+        and not has_proxy_headers(request.headers)
+    )
+
+
+def origin_matches_request(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme == request.url.scheme
+            and parsed.hostname == request.url.hostname
+            and _effective_port(parsed.scheme, parsed.port)
+            == _effective_port(request.url.scheme, request.url.port)
+            and not parsed.username
+            and not parsed.password
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
+
+
+def _effective_port(scheme: str, port: int | None) -> int:
+    if port is not None:
+        return port
+    return 443 if scheme in {"https", "wss"} else 80
+
+
+def is_allowed_websocket_origin(websocket: WebSocket, origin: str | None) -> bool:
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        expected_scheme = {"ws": "http", "wss": "https"}.get(websocket.url.scheme)
+        return (
+            parsed.scheme == expected_scheme
+            and parsed.hostname == websocket.url.hostname
+            and _effective_port(parsed.scheme, parsed.port)
+            == _effective_port(websocket.url.scheme, websocket.url.port)
+            and not parsed.username
+            and not parsed.password
+            and not parsed.path
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
 
 
 def extract_token_from_request(request: Request) -> str | None:
@@ -1239,6 +1299,16 @@ def create_app(
     )
 
     active_auth_token, _replaced = resolve_auth_token(auth_token, persist=False)
+    local_capability = secrets.token_urlsafe(32)
+    local_principal_id = hashlib.sha256(
+        b"wren-local-operator-v1\0" + local_capability.encode("ascii")
+    ).hexdigest()
+    local_agent = {
+        "principal_id": local_principal_id,
+        "name": "local",
+        "scopes": ["*"],
+        "local_operator": True,
+    }
 
     mcp_transport = None
     try:
@@ -1265,7 +1335,7 @@ def create_app(
     # /api/conversation/clear and /api/session/release (user escape hatches).
     REMOTE_YIELD_PATHS = {
         "/api/listen/start", "/api/listen/stop",
-        "/api/dictate", "/api/converse",
+        "/api/dictate",
         "/api/revise", "/api/revert", "/api/copy", "/api/paste",
         "/api/dismiss", "/api/cancel", "/api/speak",
         "/api/mode", "/api/voice/config",
@@ -1276,31 +1346,53 @@ def create_app(
 
     @app.middleware("http")
     async def enforce_nonloopback_auth(request: Request, call_next):
-        client_host = request.client.host if request.client else None
-        request_host = request.url.hostname
-        agent = {"name": "local", "scopes": ["*"]}
+        local_request = is_exact_loopback_request(request)
+        anonymous_surface = (
+            local_request
+            and request.method == "GET"
+            and request.url.path in {"/", "/api/orb-texture"}
+        )
+        token = extract_token_from_request(request)
+        agent = None
+        if token:
+            from wren.core.auth import resolve_agent
 
-        if not is_loopback_client(client_host, request_host) or has_proxy_headers(request.headers):
-            token = extract_token_from_request(request)
-            if token:
-                from wren.core.auth import resolve_agent
-
+            try:
                 agent = resolve_agent(token, active_auth_token)
-            else:
+            except Exception:
                 agent = None
             if agent is None:
                 return JSONResponse(
                     status_code=401,
-                    content={"detail": "Unauthorized: valid bearer token required for non-loopback access"},
+                    content={"detail": "Unauthorized: valid bearer token required"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
+        elif (
+            local_request
+            and request.url.path not in {"/mcp", "/mcp/"}
+            and secrets.compare_digest(
+                request.cookies.get(LOCAL_COOKIE_NAME, ""), local_capability
+            )
+        ):
+            agent = local_agent
+            if request.method not in {"GET", "HEAD"} and not origin_matches_request(request):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Exact same-origin Origin required for local actions"},
+                )
+        elif not anonymous_surface:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: local capability or bearer token required"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         request.state.agent = agent
 
-        # 'read'-scoped agents cannot mutate anything over REST — mutating MCP
-        # tools are gated separately inside dispatch().
-        scopes = set(agent.get("scopes") or [])
+        scopes = set((agent or {}).get("scopes") or [])
         if (
-            request.method != "GET"
+            agent is not None
+            and not agent.get("local_operator")
+            and request.method != "GET"
             and request.url.path.startswith("/api/")
             and "*" not in scopes
             and "write" not in scopes
@@ -1311,7 +1403,9 @@ def create_app(
             )
 
         if (
-            controller.remote_session_active
+            agent is not None
+            and agent.get("local_operator")
+            and controller.remote_session_active
             and request.method != "GET"
             and request.url.path in REMOTE_YIELD_PATHS
         ):
@@ -1329,8 +1423,17 @@ def create_app(
         return await call_next(request)
 
     @app.get("/", response_class=HTMLResponse)
-    def index():
-        return FLOATING_PLASMA_ORB_HTML
+    def index(request: Request):
+        response = HTMLResponse(content=FLOATING_PLASMA_ORB_HTML)
+        if is_exact_loopback_request(request):
+            response.set_cookie(
+                key=LOCAL_COOKIE_NAME,
+                value=local_capability,
+                httponly=True,
+                samesite="strict",
+                path="/",
+            )
+        return response
 
     @app.get("/api/orb-texture")
     def get_orb_texture():
@@ -1791,21 +1894,39 @@ def create_app(
     @app.websocket("/ws/connect")
     async def websocket_connect(websocket: WebSocket):
         """Bidirectional WebSocket for mobile companion streaming and synchronization."""
+        if not is_allowed_websocket_origin(websocket, websocket.headers.get("origin")):
+            await websocket.close(code=1008, reason="Origin rejected")
+            return
+
         client_host = websocket.client.host if websocket.client else None
-        request_host = websocket.url.hostname
+        local_request = (
+            client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+            and websocket.url.hostname in _LOOPBACK_HOSTS
+            and not has_proxy_headers(websocket.headers)
+        )
+        token = websocket.query_params.get("token") or websocket.headers.get("x-wren-token")
+        auth_hdr = websocket.headers.get("authorization", "")
+        if auth_hdr.startswith("Bearer "):
+            token = auth_hdr[7:].strip()
+        agent = None
+        if token:
+            from wren.core.auth import resolve_agent
 
-        if not is_loopback_client(client_host, request_host) or has_proxy_headers(websocket.headers):
-            token = websocket.query_params.get("token") or websocket.headers.get("x-wren-token")
-            auth_hdr = websocket.headers.get("authorization", "")
-            if auth_hdr.startswith("Bearer "):
-                token = auth_hdr[7:].strip()
-
-            if not token or not secrets.compare_digest(token, active_auth_token):
-                await websocket.close(
-                    code=1008,
-                    reason="Unauthorized: valid token required for non-loopback access",
-                )
-                return
+            try:
+                agent = resolve_agent(token, active_auth_token)
+            except Exception:
+                agent = None
+        elif local_request and secrets.compare_digest(
+            websocket.cookies.get(LOCAL_COOKIE_NAME, ""), local_capability
+        ):
+            agent = local_agent
+        if agent is None:
+            await websocket.close(
+                code=1008,
+                reason="Unauthorized: local capability or valid token required",
+            )
+            return
+        websocket.state.agent = agent
 
         await websocket.accept()
         await websocket.send_json({

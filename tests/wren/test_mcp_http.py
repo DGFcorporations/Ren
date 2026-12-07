@@ -23,10 +23,11 @@ pytestmark = pytest.mark.skipif(not MCP_AVAILABLE, reason="mcp package not insta
 MCP_HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
 
 
-def _initialize(client: TestClient) -> str:
+def _initialize(client: TestClient, headers: dict | None = None) -> str:
+    request_headers = {**MCP_HEADERS, **(headers or {})}
     res = client.post(
         "/mcp",
-        headers=MCP_HEADERS,
+        headers=request_headers,
         json={
             "jsonrpc": "2.0",
             "id": 1,
@@ -43,7 +44,7 @@ def _initialize(client: TestClient) -> str:
     assert session_id
     client.post(
         "/mcp",
-        headers={**MCP_HEADERS, "mcp-session-id": session_id},
+        headers={**request_headers, "mcp-session-id": session_id},
         json={"jsonrpc": "2.0", "method": "notifications/initialized"},
     )
     return session_id
@@ -105,6 +106,49 @@ def test_mcp_tools_call_dispatches_and_maps_errors():
         assert "Unknown tool" in err_result["content"][0]["text"]
 
 
+def test_mcp_rejects_invalid_loopback_credential_without_local_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    controller = WrenController(stt_provider="mock")
+    with TestClient(create_app(controller, auth_token="master-token")) as client:
+        res = client.post(
+            "/mcp",
+            headers={**MCP_HEADERS, "authorization": "Bearer invalid-token"},
+            json={},
+        )
+        assert res.status_code == 401
+
+
+def test_mcp_read_and_conversation_do_not_acquire_remote_lease(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    controller = WrenController(stt_provider="mock")
+    headers = {**MCP_HEADERS, "authorization": "Bearer master-token"}
+    with TestClient(create_app(controller, auth_token="master-token")) as client:
+        session_id = _initialize(client, headers)
+        assert controller.remote_session_active is False
+        with patch("wren.mcp.server.dispatch", return_value={"text": "hello"}) as mocked:
+            for msg_id, name in enumerate(("ren_status", "ren_converse"), start=10):
+                result = _tools_call(
+                    client, session_id, msg_id, name, {"text": "hi"}, headers=headers
+                )
+                assert result["isError"] is False
+                assert controller.remote_session_active is False
+        assert mocked.call_count == 2
+
+
+def test_mcp_mutation_acquires_remote_lease(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    controller = WrenController(stt_provider="mock")
+    headers = {**MCP_HEADERS, "authorization": "Bearer master-token"}
+    with TestClient(create_app(controller, auth_token="master-token")) as client:
+        session_id = _initialize(client, headers)
+        with patch("wren.mcp.server.dispatch", return_value={"status": "ok"}):
+            result = _tools_call(
+                client, session_id, 12, "ren_dictate", {"text": "hi"}, headers=headers
+            )
+        assert result["isError"] is False
+        assert controller.remote_session_active is True
+
+
 def test_mcp_requires_auth_for_proxied_requests():
     controller = WrenController(stt_provider="mock")
     app = create_app(controller, auth_token="s3cret")
@@ -135,10 +179,18 @@ def test_status_reports_mcp_http_mounted():
         assert body["mcp_http_mounted"] is True
 
 
-def _tools_call(client: TestClient, session_id: str, msg_id: int, name: str, arguments: dict):
+def _tools_call(
+    client: TestClient,
+    session_id: str,
+    msg_id: int,
+    name: str,
+    arguments: dict,
+    headers: dict | None = None,
+):
+    request_headers = {**MCP_HEADERS, **(headers or {}), "mcp-session-id": session_id}
     res = client.post(
         "/mcp",
-        headers={**MCP_HEADERS, "mcp-session-id": session_id},
+        headers=request_headers,
         json={"jsonrpc": "2.0", "id": msg_id, "method": "tools/call",
               "params": {"name": name, "arguments": arguments}},
     )

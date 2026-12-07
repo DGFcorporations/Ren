@@ -16,11 +16,15 @@ import logging
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import CallToolResult, TextContent, Tool
+from starlette.responses import JSONResponse
 
+from wren.core.auth import ADMIN_TOOLS, APPROVE_TOOLS, WRITE_TOOLS, tool_allowed
 from wren.mcp import server as bridge
 from wren.mcp.server import TOOLS
 
 logger = logging.getLogger(__name__)
+
+MUTATING_TOOLS = WRITE_TOOLS | APPROVE_TOOLS | ADMIN_TOOLS
 
 
 def _base_url_from_scope(scope: dict) -> str:
@@ -63,6 +67,16 @@ class McpHttpTransport:
 
         @self.server.call_tool()
         async def _call_tool(name: str, arguments: dict) -> CallToolResult:
+            agent = bridge.current_agent.get()
+            if not tool_allowed(agent, name, arguments):
+                return CallToolResult(
+                    content=[TextContent(type="text", text="authorization denied")],
+                    isError=True,
+                )
+            if name in MUTATING_TOOLS:
+                touch = getattr(self.controller, "touch_remote_session", None)
+                if touch is not None:
+                    touch()
             try:
                 # dispatch() is sync. When this transport holds the live
                 # controller it runs the tool directly (no HTTP self-call);
@@ -107,41 +121,37 @@ class McpHttpTransport:
         self.manager = StreamableHTTPSessionManager(app=self.server, json_response=True)
 
     async def __call__(self, scope: dict, receive, send) -> None:
-        token = bridge.request_base_url.set(_base_url_from_scope(scope))
-        # Register the live controller so dispatch() runs tools directly
-        # instead of HTTP-calling the REST API. Reset after the request so
-        # the stdio bridge (same module, separate process) is unaffected.
-        local_token = bridge.local_controller.set(self.controller)
-        # Resolve the bearer token to an agent identity for scope enforcement
-        # in dispatch(). Loopback callers carry no token -> 'local' full access
-        # (they already passed the loopback auth gate in the REST middleware).
         agent_token = None
         for hname, hval in scope.get("headers", []):
             if hname.lower() == b"authorization" and hval.lower().startswith(b"bearer "):
                 agent_token = hval[7:].decode("utf-8", "replace").strip()
                 break
-        agent = {"name": "local", "scopes": ["*"]}
+        agent = None
         if agent_token:
             try:
                 from wren.core.auth import resolve_agent
 
-                agent = resolve_agent(agent_token, self.auth_token) or agent
+                agent = resolve_agent(agent_token, self.auth_token)
             except Exception:
-                pass
+                logger.warning("ren-mcp credential resolution failed")
+        if agent is None:
+            response = JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: valid bearer token required"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
+
+        token = bridge.request_base_url.set(_base_url_from_scope(scope))
+        local_token = bridge.local_controller.set(self.controller)
         agent_ctx = bridge.current_agent.set(agent)
-        # Each MCP request extends the remote-agent lease: while an agent is
-        # connected, local mutating surfaces (hotkeys, local REST actions)
-        # yield so the agent runs uncontested. Lease expires on its own when
-        # the agent goes quiet — no disconnect handshake required.
-        touch = getattr(self.controller, "touch_remote_session", None)
-        if touch is not None:
-            touch()
         try:
             await self.manager.handle_request(scope, receive, send)
         finally:
+            bridge.current_agent.reset(agent_ctx)
             bridge.local_controller.reset(local_token)
             bridge.request_base_url.reset(token)
-            bridge.current_agent.reset(agent_ctx)
 
 
 def create_mcp_transport(controller=None, auth_token=None) -> McpHttpTransport | None:
