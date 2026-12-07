@@ -59,3 +59,84 @@ def test_elevate_fallback_on_network_error():
         assert res.raw_text == raw_text
         assert "schedule deployment review" in res.elevated_text.lower()
         assert res.fallback_used is True
+
+
+def _ok(content):
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"choices": [{"message": {"content": content}}]}
+    return response
+
+
+def test_seat_identity_headers_reach_router(monkeypatch):
+    """dgf-llm-router is fail-closed: Ren must identify itself on the primary lane."""
+    monkeypatch.setenv("DGF_SEAT", "ren")
+    monkeypatch.setenv("DGF_SEAT_KEY", "fixture-seat-key")
+    elevator = PromptElevator(base_url="http://127.0.0.1:18880/v1")
+
+    seen = {}
+
+    def fake_post(self, url, json=None, headers=None):
+        seen["url"] = url
+        seen["headers"] = headers or {}
+        return _ok("Scheduled.")
+
+    with patch("httpx.Client.post", new=fake_post):
+        elevator.elevate("schedule standup")
+
+    assert seen["headers"]["x-dgf-seat"] == "ren"
+    assert seen["headers"]["x-dgf-seat-key"] == "fixture-seat-key"
+
+
+def test_seat_key_never_leaves_to_fallback_host(monkeypatch):
+    """A fallback endpoint is a different service; it gets no router seat secret."""
+    monkeypatch.setenv("DGF_SEAT", "ren")
+    monkeypatch.setenv("DGF_SEAT_KEY", "fixture-seat-key")
+    monkeypatch.setenv("WREN_LLM_API_KEY", "fixture-upstream-key")
+    elevator = PromptElevator(base_url="http://127.0.0.1:18880/v1")
+
+    calls = []
+
+    def fake_post(self, url, json=None, headers=None):
+        calls.append((url, headers or {}))
+        if len(calls) == 1:
+            raise Exception("router down")
+        return _ok("Scheduled.")
+
+    with patch("httpx.Client.post", new=fake_post):
+        res = elevator.elevate("schedule standup")
+
+    assert res.elevated_text == "Scheduled."
+    assert len(calls) == 2
+    primary_url, primary_headers = calls[0]
+    assert primary_headers.get("x-dgf-seat-key") == "fixture-seat-key"
+    fallback_url, fallback_headers = calls[1]
+    assert fallback_url == elevator.fallback_base_url + "/chat/completions"
+    assert "x-dgf-seat" not in fallback_headers
+    assert "x-dgf-seat-key" not in fallback_headers
+    assert fallback_headers.get("Authorization") == "Bearer fixture-upstream-key"
+
+
+def test_unauthenticated_seat_sends_no_empty_headers(monkeypatch):
+    """No key in the environment means no half-populated seat header pair."""
+    monkeypatch.delenv("DGF_SEAT_KEY", raising=False)
+    monkeypatch.setenv("DGF_SEAT", "ren")
+    elevator = PromptElevator(base_url="http://127.0.0.1:18880/v1")
+
+    seen = {}
+
+    def fake_post(self, url, json=None, headers=None):
+        seen["headers"] = headers or {}
+        return _ok("Scheduled.")
+
+    with patch("httpx.Client.post", new=fake_post):
+        elevator.elevate("schedule standup")
+
+    assert seen["headers"].get("x-dgf-seat") == "ren"
+    assert "x-dgf-seat-key" not in seen["headers"]
+
+
+def test_client_timeout_env_seam(monkeypatch):
+    monkeypatch.delenv("WREN_LLM_TIMEOUT", raising=False)
+    assert PromptElevator().timeout == 15.0
+    monkeypatch.setenv("WREN_LLM_TIMEOUT", "90")
+    assert PromptElevator().timeout == 90.0

@@ -86,11 +86,18 @@ class PromptElevator:
         self.fallback_base_url = os.environ.get(
             "FREELLMAPI_BASE_URL", "http://127.0.0.1:31415/v1"
         ).rstrip("/")
+        # Seat identity for dgf-llm-router fail-closed auth (router AGENTS §seats).
+        # Values come from the service environment / .secrets, never from source.
+        self.seat = os.environ.get("DGF_SEAT", "ren")
+        self.seat_key = os.environ.get("DGF_SEAT_KEY", "")
+
         self.model = model
         # Conversation quality: 'auto' routes to the fastest/weakest model.
         # Converse gets its own stronger default; override with WREN_CONVERSE_MODEL.
         self.converse_model = os.environ.get("WREN_CONVERSE_MODEL", "claude-sonnet-4-5")
-        self.timeout = timeout
+        # A router-backed converse turn can exceed 15 s; WREN_LLM_TIMEOUT lifts the
+        # client ceiling so Ren stops aborting a generation the router is still serving.
+        self.timeout = float(os.environ.get("WREN_LLM_TIMEOUT", "") or timeout)
 
     def _chat_completion(self, payload: dict) -> str | None:
         """Try primary dgf-llm-router (:18880) then FreeLLMAPI desktop (:31415)."""
@@ -106,6 +113,11 @@ class PromptElevator:
 
         for url, key in endpoints:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
+            if url == self.base_url and self.seat:
+                # Router seat headers go to the router only, never to a fallback host.
+                headers["x-dgf-seat"] = self.seat
+                if self.seat_key:
+                    headers["x-dgf-seat-key"] = self.seat_key
             try:
                 with httpx.Client(timeout=self.timeout) as client:
                     res = client.post(f"{url}/chat/completions", json=payload, headers=headers)
