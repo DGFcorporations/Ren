@@ -5,6 +5,7 @@ import subprocess
 import threading
 import wave
 from array import array
+from collections.abc import Callable
 from enum import StrEnum
 
 
@@ -30,6 +31,38 @@ def compute_pcm16_rms(chunk: bytes) -> float:
     return min(1.0, rms * 5.5)
 
 
+class PCMFrameAccumulator:
+    """
+    Re-frames arbitrary OS pipe PCM reads into exact fixed-size 16-bit mono frames
+    (default 512 samples = 1024 bytes = 32 ms at 16 kHz for Silero VAD / openWakeWord).
+    """
+
+    def __init__(
+        self,
+        frame_samples: int = 512,
+        on_frame: Callable[[bytes], None] | None = None,
+    ) -> None:
+        self.frame_bytes = max(2, frame_samples * 2)
+        self._on_frame = on_frame
+        self._buf = bytearray()
+
+    def feed(self, data: bytes) -> list[bytes]:
+        if not data:
+            return []
+        self._buf.extend(data)
+        emitted: list[bytes] = []
+        while len(self._buf) >= self.frame_bytes:
+            chunk = bytes(self._buf[: self.frame_bytes])
+            del self._buf[: self.frame_bytes]
+            emitted.append(chunk)
+            if self._on_frame is not None:
+                self._on_frame(chunk)
+        return emitted
+
+    def reset(self) -> None:
+        self._buf.clear()
+
+
 class DesktopAudioCapture:
     """
     Push-to-talk microphone capture via parec/arecord.
@@ -37,15 +70,24 @@ class DesktopAudioCapture:
     and exposes live normalized voice level for real-time orb glow.
     """
 
-    def __init__(self, sample_rate: int = 16000, channels: int = 1):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        channels: int = 1,
+        on_pcm_frame: Callable[[bytes, float], None] | None = None,
+        frame_samples: int = 512,
+    ):
         self.sample_rate = sample_rate
         self.channels = channels
+        self.on_pcm_frame = on_pcm_frame
+        self.frame_samples = frame_samples
         self.state = CaptureState.IDLE
         self.level: float = 0.0
         self.peak_level: float = 0.0
         self._proc: subprocess.Popen | None = None
         self._chunks: list[bytes] = []
         self._reader_thread: threading.Thread | None = None
+        self._framer = PCMFrameAccumulator(frame_samples=frame_samples)
 
     @property
     def is_recording(self) -> bool:
@@ -66,6 +108,10 @@ class DesktopAudioCapture:
                 self.level = lvl
                 if lvl > self.peak_level:
                     self.peak_level = lvl
+                cb = self.on_pcm_frame
+                if cb is not None:
+                    for frame_pcm in self._framer.feed(raw):
+                        cb(frame_pcm, compute_pcm16_rms(frame_pcm))
         except Exception:
             pass
         finally:
@@ -77,6 +123,7 @@ class DesktopAudioCapture:
             raise RuntimeError("Audio capture is already recording")
 
         self._chunks = []
+        self._framer.reset()
         self.level = 0.0
         self.peak_level = 0.0
 
@@ -174,6 +221,7 @@ class DesktopAudioCapture:
         self._proc = None
         self._reader_thread = None
         self._chunks = []
+        self._framer.reset()
         self.level = 0.0
         self.state = CaptureState.IDLE
         if proc:

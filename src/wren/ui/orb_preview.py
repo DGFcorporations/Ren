@@ -190,6 +190,9 @@ class SpeakRequest(BaseModel):
 class VoiceConfigRequest(BaseModel):
     provider: str | None = None
     muted: bool | None = None
+    hands_free: bool | None = None
+    wake_word_enabled: bool | None = None
+    barge_in_enabled: bool | None = None
 
 
 class HitRegionRequest(BaseModel):
@@ -1484,11 +1487,15 @@ def create_app(
 
     @app.get("/api/voice/config")
     def get_voice_config():
-        return {
+        cfg = {
             "provider": controller.tts.provider,
             "muted": controller.tts.muted,
             "last_provider_used": controller.tts.last_provider_used,
         }
+        vp = getattr(controller, "voice_pipeline", None)
+        if vp is not None:
+            cfg.update(vp.config_dict())
+        return cfg
 
     @app.post("/api/voice/config")
     def set_voice_config(req: VoiceConfigRequest):
@@ -1499,13 +1506,25 @@ def create_app(
                 controller.tts.muted = bool(req.muted)
                 if controller.tts.muted:
                     controller.tts.stop()
+            vp = getattr(controller, "voice_pipeline", None)
+            if vp is not None:
+                if req.hands_free is not None:
+                    vp.hands_free = bool(req.hands_free)
+                if req.wake_word_enabled is not None:
+                    vp.wake_word_enabled = bool(req.wake_word_enabled)
+                if req.barge_in_enabled is not None:
+                    vp.barge_in_enabled = bool(req.barge_in_enabled)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {
+        resp = {
             "status": "ok",
             "provider": controller.tts.provider,
             "muted": controller.tts.muted,
         }
+        vp = getattr(controller, "voice_pipeline", None)
+        if vp is not None:
+            resp.update(vp.config_dict())
+        return resp
 
     @app.post("/api/ui/hitregion")
     def set_ui_hitregion(req: HitRegionRequest):

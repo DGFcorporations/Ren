@@ -1,7 +1,9 @@
 """Wren LLM prompt cleaner, intent-preserving elevation, and diff engine."""
 import difflib
+import json
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import httpx
@@ -273,3 +275,81 @@ class PromptElevator:
             fallback_used=True,
             mode="talk",
         )
+
+    def converse_stream(
+        self,
+        user_text: str,
+        screen_note: str = "",
+        history: list[dict] | None = None,
+    ) -> Iterator[str]:
+        """
+        Stream talk-mode reply deltas via SSE so TTS starts on sentence 1.
+        Falls back cleanly to non-streaming converse() if streaming is unsupported or offline.
+        """
+        messages: list[dict] = [{"role": "system", "content": SYSTEM_TALK_PROMPT}]
+        if screen_note:
+            messages.append({"role": "system", "content": f"SCREEN NOTE:\n{screen_note[:1500]}"})
+        for turn in (history or [])[-8:]:
+            role = turn.get("role")
+            content = turn.get("content")
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": str(content)[:2000]})
+        messages.append({"role": "user", "content": user_text})
+        payload = {
+            "model": self.converse_model,
+            "messages": messages,
+            "temperature": 0.4,
+            "stream": True,
+        }
+
+        api_key = (
+            os.environ.get("WREN_LLM_API_KEY")
+            or os.environ.get("UNIFIED_API_KEY")
+            or os.environ.get("FREEM_API_KEY")
+            or ""
+        )
+        endpoints = [(self.base_url, "")]
+        if self.fallback_base_url != self.base_url and api_key:
+            endpoints.append((self.fallback_base_url, api_key))
+
+        for url, key in endpoints:
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            if url == self.base_url and self.seat:
+                headers["x-dgf-seat"] = self.seat
+                if self.seat_key:
+                    headers["x-dgf-seat-key"] = self.seat_key
+            yielded_any = False
+            try:
+                with httpx.Client(timeout=self.timeout) as client:
+                    with client.stream(
+                        "POST", f"{url}/chat/completions", json=payload, headers=headers
+                    ) as res:
+                        if res.status_code != 200:
+                            continue
+                        for line in res.iter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data_str)
+                                delta = (
+                                    chunk.get("choices", [{}])[0]
+                                    .get("delta", {})
+                                    .get("content", "")
+                                )
+                            except Exception:
+                                continue
+                            if delta:
+                                yielded_any = True
+                                yield delta
+                if yielded_any:
+                    return
+            except Exception:
+                if yielded_any:
+                    return
+                continue
+
+        # Fallback: non-streaming converse()
+        yield self.converse(user_text, screen_note=screen_note, history=history).elevated_text

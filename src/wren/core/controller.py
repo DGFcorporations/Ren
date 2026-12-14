@@ -22,6 +22,14 @@ from wren.stt.engine import BaseSTT, CloudHybridSTT, FasterWhisperSTT, MockSTT
 from wren.targets.factory import get_target_manager
 from wren.targets.x11 import TargetMismatchError, TargetWindow
 from wren.tts.engine import NeuralTTS, TTSAudio
+from wren.voice import (
+    AudioFrame,
+    FastCommandProcessor,
+    SileroVADProcessor,
+    TTSStreamProcessor,
+    VoicePipeline,
+    WakeWordProcessor,
+)
 
 
 class WrenController:
@@ -79,10 +87,112 @@ class WrenController:
         self._last_diff: str = ""
         self._listen_intent: str = "auto"
         self._pre_listen_state: WrenState = WrenState.IDLE
+        self.voice_pipeline = self._build_voice_pipeline()
         self._target_watch_stop = threading.Event()
         threading.Thread(
             target=self._watch_targets, daemon=True, name="wren-target-watch"
         ).start()
+
+    def _build_voice_pipeline(self) -> VoicePipeline:
+        """Build Ren's Pipecat-style streaming voice pipeline (hands-free ON by default)."""
+        hands_free_default = os.environ.get("WREN_HANDS_FREE", "1").strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+        wake_phrase = os.environ.get("WREN_WAKE_WORD", "hey ren").strip().lower() or "hey ren"
+
+        def _on_speaking(active: bool) -> None:
+            self.is_speaking = active
+
+        def _on_level(val: float) -> None:
+            self.speaking_level = val
+
+        def _on_mute(muted: bool) -> None:
+            self.tts.muted = bool(muted)
+            if self.tts.muted:
+                self.interrupt_speech(reason="fast_command_mute")
+
+        def _normalize(text: str) -> str:
+            corr_table = load_corrections()
+            try:
+                corr_table.update(self.memory.glossary())
+            except Exception:
+                pass
+            return apply_corrections(text, corr_table)
+
+        def _llm_stream(user_text: str):
+            return self.elevator.converse_stream(
+                user_text,
+                screen_note="",
+                history=self.conversation[-8:],
+            )
+
+        def _on_transcript(text: str) -> None:
+            self.last_transcript = text
+
+        def _on_reply(reply: str) -> None:
+            self.last_reply = reply
+            self.conversation.append({"role": "user", "content": self.last_transcript, "at": time.time()})
+            self.conversation.append({"role": "assistant", "content": reply, "at": time.time()})
+
+        tts_stream = TTSStreamProcessor(
+            tts=self.tts,
+            on_level=_on_level,
+            on_speaking_changed=_on_speaking,
+        )
+        wake = WakeWordProcessor(phrase=wake_phrase)
+        commands = FastCommandProcessor(
+            on_stop=lambda: self.interrupt_speech(reason="fast_command_stop"),
+            on_cancel=self.cancel,
+            on_mute=_on_mute,
+        )
+        pipeline_ref: list[VoicePipeline] = []
+        vad = SileroVADProcessor(
+            is_speaking=lambda: self.is_speaking,
+            barge_in_enabled=lambda: pipeline_ref[0].barge_in_enabled if pipeline_ref else True,
+            current_turn_id=lambda: pipeline_ref[0].current_turn_id if pipeline_ref else 0,
+        )
+        pipe = VoicePipeline(
+            wake=wake,
+            vad=vad,
+            stt=self.stt,
+            tts=self.tts,
+            llm_stream=_llm_stream,
+            commands=commands,
+            tts_stream=tts_stream,
+            artifact_filter=self._is_stt_artifact,
+            transcript_normalizer=_normalize,
+            remote_session_active=lambda: self.remote_session_active,
+            on_transcript=_on_transcript,
+            on_reply_complete=_on_reply,
+            hands_free=hands_free_default,
+            wake_word_enabled=True,
+            barge_in_enabled=True,
+        )
+        pipeline_ref.append(pipe)
+        return pipe
+
+    def interrupt_speech(self, reason: str = "manual_interrupt") -> None:
+        """Immediately halt any active TTS playback and cancel in-flight streaming turns."""
+        self.voice_pipeline.interrupt(reason=reason)
+        self.is_speaking = False
+        self.speaking_level = 0.0
+
+    def speak_stream_async(self, chunks) -> None:
+        """Stream sentence-by-sentence TTS asynchronously through VoicePipeline."""
+        if self.tts.muted:
+            return
+
+        def _run() -> None:
+            self.voice_pipeline.speak_stream(chunks)
+
+        threading.Thread(target=_run, daemon=True, name="wren-tts-stream").start()
+
+    def feed_voice_pcm(self, pcm: bytes, rms: float = 0.0) -> list[object]:
+        """Feed one 512-sample (32 ms) 16 kHz PCM block into the Pipecat voice pipeline."""
+        return self.voice_pipeline.feed_audio(AudioFrame(pcm=pcm, sample_rate=16000, rms=rms))
 
     def _paste_target(self) -> TargetWindow:
         """Active window for paste purposes; falls back on platforms without memory."""
@@ -231,9 +341,7 @@ class WrenController:
             # A remote MCP agent is driving — local mic/hotkey input yields
             # until its lease expires (or the user hits /api/session/release).
             return
-        self.tts.stop()
-        self.is_speaking = False
-        self.speaking_level = 0.0
+        self.interrupt_speech(reason="ptt_start")
         if self.state == WrenState.ERROR:
             self.state_machine.cancel()
         self._pre_listen_state = self.state
@@ -321,6 +429,9 @@ class WrenController:
         self.last_transcript = raw_text
 
         if eff_intent == "talk":
+            if self.voice_pipeline.commands.match_and_execute(raw_text) is not None:
+                self.state_machine.transition(WrenState.IDLE)
+                return None
             reply = self.converse(raw_text, source="voice")
             self.state_machine.transition(WrenState.IDLE)
             self.speak_async(reply)
