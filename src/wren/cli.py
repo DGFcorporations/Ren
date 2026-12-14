@@ -309,6 +309,7 @@ def main():
     print(f"STT: {args.stt} | TTS: {os.environ.get('WREN_TTS_PROVIDER', 'qwen')} | LLM: {args.model}")
 
     controller = WrenController(stt_provider=args.stt, model=args.model)
+    controller.start_hands_free_capture()
 
     if args.native:
         connect_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host

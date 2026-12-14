@@ -399,3 +399,79 @@ def test_controller_and_voice_config_api_expose_hands_free_defaults(monkeypatch,
     assert upd.json()["barge_in_enabled"] is False
     assert ctrl.voice_pipeline.hands_free is False
     assert ctrl.voice_pipeline.barge_in_enabled is False
+
+
+def test_remote_session_blocks_full_utterance_and_barge_in():
+    from wren.tts.engine import TTSAudio
+    from wren.voice.frames import AudioFrame
+    from wren.voice.pipeline import VoicePipeline
+    from wren.voice.vad import SileroVADProcessor
+    from wren.voice.wake import WakeWordProcessor
+
+    llm_calls: list[str] = []
+    played: list[str] = []
+    interrupts: list[object] = []
+
+    class FakeSTT:
+        def transcribe(self, _wav: bytes) -> str:
+            return "should never transcribe"
+
+    class FakeTTS:
+        muted = False
+
+        def synthesize(self, text: str, provider: str | None = None):
+            return TTSAudio(audio_bytes=text.encode(), content_type="audio/wav", provider="fake")
+
+        def play_audio_bytes(self, audio: TTSAudio, on_level=None):
+            played.append(audio.audio_bytes.decode())
+
+        def stop(self):
+            pass
+
+    wake = WakeWordProcessor(phrase="hey ren", backend=lambda _p: 0.95, threshold=0.5)
+    vad = SileroVADProcessor(
+        scorer=lambda _p: 0.9,
+        silence_frames_to_end=2,
+        preroll_frames=2,
+        min_speech_frames=2,
+        is_speaking=lambda: True,
+        barge_in_rms_threshold=0.35,
+        barge_in_frames=2,
+    )
+    pipe = VoicePipeline(
+        wake=wake,
+        vad=vad,
+        stt=FakeSTT(),
+        tts=FakeTTS(),
+        llm_stream=lambda t: (llm_calls.append(t) or iter(["nope"])),
+        remote_session_active=lambda: True,
+        on_interrupt=interrupts.append,
+        hands_free=True,
+    )
+
+    loud = AudioFrame(pcm=_pcm16_tone(512, amplitude=15000), sample_rate=16000, rms=0.6)
+    for _ in range(12):
+        assert pipe.feed_audio(loud) == []
+
+    assert llm_calls == []
+    assert played == []
+    assert interrupts == []
+
+
+def test_controller_live_audio_capture_callback_feeds_voice_pipeline(monkeypatch, tmp_path):
+    from wren.core.controller import WrenController
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ctrl = WrenController(stt_provider="mock")
+
+    dispatched: list[tuple[bytes, float]] = []
+    monkeypatch.setattr(
+        ctrl,
+        "feed_voice_pcm",
+        lambda pcm, rms=0.0: dispatched.append((pcm, rms)) or [],
+    )
+
+    # Simulate DesktopAudioCapture's 512-sample framer calling _on_audio_pcm_frame
+    pcm = _pcm16_tone(512, amplitude=8000)
+    ctrl._on_audio_pcm_frame(pcm, 0.42)
+    assert dispatched == [(pcm, 0.42)]

@@ -23,6 +23,7 @@ dependencies = [
 dev = ["httpx==0.28.1", "pytest==9.2.0", "ruff==0.17.4"]
 monitor = ["streamlit==1.66.1"]
 desktop = ["streamlit==1.66.1", "pywebview==6.2.1"]
+voice = ["openwakeword==0.4.0"]
 
 [project.scripts]
 workbench-pilot = "workbench_pilot.cli:main"

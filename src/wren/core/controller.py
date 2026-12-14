@@ -44,7 +44,7 @@ class WrenController:
     ):
         self.state_machine = WrenStateMachine()
         self.buffer = DraftBuffer()
-        self.audio = DesktopAudioCapture()
+        self.audio = DesktopAudioCapture(on_pcm_frame=self._on_audio_pcm_frame)
         self.elevator = PromptElevator(base_url=llm_base_url, model=model)
         self.tts = NeuralTTS(
             default_provider=tts_provider or os.environ.get("WREN_TTS_PROVIDER", "qwen")
@@ -193,6 +193,22 @@ class WrenController:
     def feed_voice_pcm(self, pcm: bytes, rms: float = 0.0) -> list[object]:
         """Feed one 512-sample (32 ms) 16 kHz PCM block into the Pipecat voice pipeline."""
         return self.voice_pipeline.feed_audio(AudioFrame(pcm=pcm, sample_rate=16000, rms=rms))
+
+    def _on_audio_pcm_frame(self, pcm: bytes, rms: float) -> None:
+        """Route live DesktopAudioCapture frames into VoicePipeline when not in PTT."""
+        if self.state == WrenState.LISTENING:
+            return
+        self.feed_voice_pcm(pcm, rms=rms)
+
+    def start_hands_free_capture(self) -> bool:
+        """Start continuous 16 kHz mic capture for hands-free wake-word / VAD if enabled."""
+        if not self.voice_pipeline.hands_free or self.audio.is_recording:
+            return False
+        try:
+            self.audio.start()
+            return True
+        except RuntimeError:
+            return False
 
     def _paste_target(self) -> TargetWindow:
         """Active window for paste purposes; falls back on platforms without memory."""
@@ -352,6 +368,8 @@ class WrenController:
             self.active_target = None
 
         self._prior_clipboard_snap = self.clipboard.snapshot()
+        if self.audio.is_recording:
+            self.audio.cancel()
         self.state_machine.transition(WrenState.LISTENING)
         self.audio.start()
 
