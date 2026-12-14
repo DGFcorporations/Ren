@@ -475,3 +475,34 @@ def test_controller_live_audio_capture_callback_feeds_voice_pipeline(monkeypatch
     pcm = _pcm16_tone(512, amplitude=8000)
     ctrl._on_audio_pcm_frame(pcm, 0.42)
     assert dispatched == [(pcm, 0.42)]
+
+
+def test_start_hands_free_capture_blocks_when_wake_model_unavailable(monkeypatch, tmp_path):
+    from wren.core.controller import WrenController
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ctrl = WrenController(stt_provider="mock")
+    assert ctrl.voice_pipeline.hands_free is True
+    assert ctrl.voice_pipeline.wake_word_enabled is True
+    assert ctrl.voice_pipeline.wake.available is False
+
+    audio_starts: list[bool] = []
+    monkeypatch.setattr(ctrl.audio, "start", lambda: audio_starts.append(True))
+
+    assert ctrl.start_hands_free_capture() is False
+    assert audio_starts == []
+
+
+def test_start_hands_free_capture_allows_when_wake_model_available(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from wren.core.controller import WrenController
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ctrl = WrenController(stt_provider="mock")
+    monkeypatch.setattr(ctrl.voice_pipeline, "wake", SimpleNamespace(available=True, phrase="hey ren"))
+
+    audio_starts: list[bool] = []
+    monkeypatch.setattr(ctrl.audio, "start", lambda: audio_starts.append(True))
+
+    assert ctrl.start_hands_free_capture() is True
+    assert audio_starts == [True]

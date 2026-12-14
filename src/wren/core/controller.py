@@ -204,6 +204,8 @@ class WrenController:
         """Start continuous 16 kHz mic capture for hands-free wake-word / VAD if enabled."""
         if not self.voice_pipeline.hands_free or self.audio.is_recording:
             return False
+        if self.voice_pipeline.wake_word_enabled and not self.voice_pipeline.wake.available:
+            return False
         try:
             self.audio.start()
             return True
