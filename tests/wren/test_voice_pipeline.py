@@ -495,6 +495,7 @@ def test_start_hands_free_capture_blocks_when_wake_model_unavailable(monkeypatch
 
 def test_start_hands_free_capture_allows_when_wake_model_available(monkeypatch, tmp_path):
     from types import SimpleNamespace
+
     from wren.core.controller import WrenController
 
     monkeypatch.setenv("HOME", str(tmp_path))
