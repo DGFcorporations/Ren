@@ -15,7 +15,12 @@ if [ ! -d .venv ]; then
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
-pip install -e ".[dev,desktop]"
+if [ -f requirements-g1.lock ]; then
+  pip install --require-hashes -r requirements-g1.lock
+  pip install --no-deps -e .
+else
+  pip install -e ".[dev,desktop]"
+fi
 
 # The native orb needs GTK3/WebKit2 Python bindings. pip cannot build
 # PyGObject/pycairo here, so link the system bindings (python3-gi) into the venv.
