@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,25 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
 from wren.core import live_context
 from wren.mcp import server as mcp_server
+
+MASTER_AGENT = {
+    "principal_id": "a" * 64,
+    "name": "master",
+    "scopes": ["*"],
+    "installation_id": "b" * 32,
+}
+
+
+@contextmanager
+def mcp_session(controller):
+    """An authenticated in-process MCP call against a live controller."""
+    agent_token = mcp_server.current_agent.set(dict(MASTER_AGENT))
+    controller_token = mcp_server.local_controller.set(controller)
+    try:
+        yield
+    finally:
+        mcp_server.local_controller.reset(controller_token)
+        mcp_server.current_agent.reset(agent_token)
 
 
 def test_live_snapshotter_reads_workspace_files_and_interfaces():
@@ -66,7 +86,7 @@ def test_live_conversation_engine_shares_history_across_turns():
             assert len(engine.get_history()) == 4
 
 
-def test_mcp_live_context_returns_native_image_block_and_converse_works():
+def test_mcp_live_context_returns_native_image_block_and_converse_works(tmp_path, monkeypatch):
     fake_snapshot = {
         "type": "live_context",
         "timestamp": 1700000000.0,
@@ -77,42 +97,53 @@ def test_mcp_live_context_returns_native_image_block_and_converse_works():
         "screenshot_b64": "ZmFrZV9wbmc=",
     }
 
-    engine = mcp_server._get_local_live_engine()
-    with patch.object(engine.snapshotter, "capture", return_value=fake_snapshot):
-        resp = mcp_server.handle(
+    from wren.core.controller import WrenController
+
+    monkeypatch.setenv("WREN_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    controller = WrenController(stt_provider="mock")
+    (tmp_path / "README.md").write_text("# Ren\n", encoding="utf-8")
+    controller.live_snapshotter = live_context.LiveContextSnapshotter(workspace_root=tmp_path)
+    controller.live_engine = live_context.LiveConversationEngine(
+        snapshotter=controller.live_snapshotter
+    )
+
+    with mcp_session(controller):
+        with patch.object(controller.live_snapshotter, "capture", return_value=fake_snapshot):
+            resp = mcp_server.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ren_live_context",
+                        "arguments": {"include_screenshot": True},
+                    },
+                }
+            )
+            assert resp is not None
+            content = resp["result"]["content"]
+            assert len(content) == 2
+            assert content[0]["type"] == "text"
+            assert "screenshot_b64" not in content[0]["text"]
+            assert content[1] == {"type": "image", "data": "ZmFrZV9wbmc=", "mimeType": "image/png"}
+
+        conv_resp = mcp_server.handle(
             {
                 "jsonrpc": "2.0",
-                "id": 10,
+                "id": 11,
                 "method": "tools/call",
                 "params": {
-                    "name": "ren_live_context",
-                    "arguments": {"include_screenshot": True},
+                    "name": "ren_live_converse",
+                    "arguments": {"text": "Check Mattermost and README.md"},
                 },
             }
         )
-        assert resp is not None
-        content = resp["result"]["content"]
-        assert len(content) == 2
-        assert content[0]["type"] == "text"
-        assert "screenshot_b64" not in content[0]["text"]
-        assert content[1] == {"type": "image", "data": "ZmFrZV9wbmc=", "mimeType": "image/png"}
-
-    conv_resp = mcp_server.handle(
-        {
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "tools/call",
-            "params": {
-                "name": "ren_live_converse",
-                "arguments": {"text": "Check Mattermost and README.md"},
-            },
-        }
-    )
-    assert conv_resp is not None
-    conv_content = conv_resp["result"]["content"][0]["text"]
-    payload = json.loads(conv_content)
-    assert payload["type"] == "live_reply"
-    assert len(payload["files_seen"]) > 0
+        assert conv_resp is not None
+        conv_content = conv_resp["result"]["content"][0]["text"]
+        payload = json.loads(conv_content)
+        assert payload["type"] == "live_reply"
+        assert payload["files_seen"] == ["README.md"]
 
 
 def test_live_snapshotter_get_chat_non_none_and_skips_escaping_paths():

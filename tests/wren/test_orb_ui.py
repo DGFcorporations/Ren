@@ -24,6 +24,16 @@ def mock_controller():
     return controller
 
 
+LOOPBACK_ORIGIN = "http://127.0.0.1"
+
+
+def orb_client(app, **kwargs):
+    """Loopback browser stand-in: installs the local-operator cookie from GET /."""
+    client = TestClient(app, base_url=LOOPBACK_ORIGIN, headers={"origin": LOOPBACK_ORIGIN}, **kwargs)
+    client.get("/")
+    return client
+
+
 def test_anonymous_surface_and_local_cookie_boundary(mock_controller):
     app = create_app(mock_controller)
     with TestClient(app, base_url="http://127.0.0.1") as client:
@@ -78,7 +88,7 @@ def test_local_cookie_is_rejected_for_proxied_or_nonloopback_requests(mock_contr
 
 def test_index_page(mock_controller):
     app = create_app(mock_controller)
-    client = TestClient(app)
+    client = orb_client(app)
     res = client.get("/")
     assert res.status_code == 200
     assert "Wren Assistant" in res.text
@@ -87,7 +97,7 @@ def test_index_page(mock_controller):
 
 def test_status_endpoint(mock_controller):
     app = create_app(mock_controller)
-    client = TestClient(app)
+    client = orb_client(app)
     res = client.get("/api/status")
     assert res.status_code == 200
     data = res.json()
@@ -97,7 +107,7 @@ def test_status_endpoint(mock_controller):
 
 def test_listen_and_elevate_endpoints(mock_controller):
     app = create_app(mock_controller)
-    client = TestClient(app)
+    client = orb_client(app)
     
     with patch.object(mock_controller.audio, "start"):
         res = client.post("/api/listen/start")
@@ -126,7 +136,7 @@ def test_listen_and_elevate_endpoints(mock_controller):
 
 def test_revise_and_revert_endpoints(mock_controller):
     app = create_app(mock_controller)
-    client = TestClient(app)
+    client = orb_client(app)
     
     # Setup initial draft
     u = mock_controller.buffer.record_utterance("raw speech")
@@ -154,7 +164,7 @@ def test_revise_and_revert_endpoints(mock_controller):
 
 def test_copy_and_paste_endpoints(mock_controller):
     app = create_app(mock_controller)
-    client = TestClient(app)
+    client = orb_client(app)
     
     u = mock_controller.buffer.record_utterance("meeting notes")
     mock_controller.buffer.create_draft_from_utterance(u.id, "Meeting Notes.")
@@ -192,7 +202,7 @@ def test_floating_plasma_orb_ui_and_voice_endpoints(mock_controller):
             events.append(("focus", accept))
 
     app = create_app(mock_controller, window_hooks=FakeWindowHooks())
-    client = TestClient(app)
+    client = orb_client(app)
 
     # Transparent floating plasma orb with radial menu, no rectangular card chrome
     html = client.get("/").text

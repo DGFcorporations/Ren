@@ -94,15 +94,15 @@ Add an `approvals` table with one row per `action_id`:
 
 - `action_id` primary key and foreign key to `actions.id`
 - `requester_principal`, nullable `approver_principal`
-- `status`: `pending`, `approved`, `denied`, `expired`, constrained by `CHECK`
+- `status`: `pending`, `approved`, `denied`, `expired`, `consumed`, constrained by `CHECK`
 - `digest`, `summary_json`, `created_at`, `expires_at`, nullable `decided_at`
 - Foreign keys and `CHECK` constraints enforce requester/action consistency and legal decided-state combinations.
 
 The digest is SHA-256 over RFC 8785 JSON Canonicalization Scheme (JCS) output encoded as UTF-8. JCS removes ambiguity for values such as `1`, `1.0`, `-0`, exponents, Unicode, and object-key ordering. It covers the tool, semantic arguments, requester principal, session ID, policy/version, adapter version where applicable, and expected postcondition. Display text such as `summary_json` is never an authorization input.
 
-`ApprovalBridge` becomes a ledger-backed facade. Pending approvals are rebuilt from SQLite after restart. Expiry and decisions use conditional SQL transitions; expiry is persisted exactly once, including when observed lazily by status/list/resolve. Resolution records the authenticated approver. The action transition, approval decision, and audit event commit in one SQLite transaction.
+`ApprovalBridge` becomes a ledger-backed facade. Pending approvals are rebuilt from SQLite after restart. Expiry and decisions use conditional SQL transitions; expiry is persisted exactly once, including when observed lazily by status/list/resolve. Resolution records the authenticated approver. The action transition, approval decision, and audit event commit in one SQLite transaction. Transition to `consumed` is committed in the same transaction as the action's `completed` transition, its receipt, and its event, so a consumed approval can never be replayed into a second execution.
 
-Every remote browser and workspace write uses this ledger and always creates a pending approval before execution. For a remote principal, `confirm=true`, an in-memory `approval_id`, or `write` scope never satisfies approval; only a distinct authorized approver followed by the original requester's exact `action_id`/`approval_id`/`session_id` continuation can execute it. A research artifact save is the explicit exception to the scope rule: its action tool identity is `ren_research_continue`, and the original requester's `research` scope is sufficient after approval; `write` is not additionally required. Their separate in-memory proposal dictionaries and remote `approval_id` paths are retired. Direct trusted-local control, if retained, is a separate audited path, is unavailable over HTTP/MCP/stdio, and cannot be continued by a remote principal.
+Every remote browser and workspace write uses this ledger and always creates a pending approval before execution. For a remote principal, `confirm=true`, an in-memory `approval_id`, or `write` scope never satisfies approval; only a distinct authorized approver followed by the original requester's exact `action_id`/`approval_id`/`session_id` continuation can execute it. A research artifact save is the explicit exception to the scope rule: its action tool identity is `ren_research_continue`, and the original requester's `research` scope is sufficient after approval; `write` is not additionally required. Their separate in-memory proposal dictionaries and remote `approval_id` paths are retired. Direct trusted-local control remains a separate audited lane for explicit human actions taken in the bundled Orb: it is reachable only over loopback with an exact allowed Host, no proxy headers, and a same-origin `Origin` on state-changing requests, and it is carried by a per-process HttpOnly, SameSite=Strict, host-only cookie that the server issues when it serves the Orb document. The cookie is never read by page JavaScript, never accepted from a body, query, or header, never available to MCP or stdio, and never authorizes an agent's approval. Every mutation in that lane still requires explicit human confirmation.
 
 ### 4.4 Failure semantics
 
@@ -121,7 +121,7 @@ Startup ordering is: acquire Wren lock → open/migrate AgentWork and memory dat
 ### 4.6 Transport identity and fail-closed authentication
 
 - HTTP MCP and remote REST bearers use `resolve_agent`; an invalid, malformed, unknown, or unresolvable token is rejected and never replaced with local/master authority.
-- Missing HTTP identity is accepted only for a direct loopback client with no forwarding/proxy headers. Every non-loopback request requires a valid bearer token.
+- Anonymous access from a direct loopback client with no forwarding/proxy headers is limited to `GET /` and the static Orb assets, which carry no user state and are the only path that issues the local-operator cookie. Every request that reads state or causes a mutation requires that cookie or an authenticated bearer principal; loopback by itself grants nothing. Every non-loopback request requires a valid bearer token.
 - Standalone stdio has no ambient authority. It must be launched with an explicit `--trusted-local` flag to receive the local principal; otherwise missing identity is denied. The flag is a local-launch assertion, not an MCP argument or remotely configurable setting.
 - The authenticated principal is carried in a context variable through dispatch and into every ledger/controller call. Request-body agent names, session IDs, and capability lists cannot establish identity.
 
@@ -470,4 +470,4 @@ The existing uncommitted Stage 0 changes remain preserved. No commit or push is 
 - Stage 3 architecture: approved, existing-service hardening with inbound MCP only.
 - Written-spec approval: approved by the owner on 2026-11-29.
 - Concurrent side-by-side conversation: approved on 2026-11-29. Conversation is isolated by authenticated principal and session, ordered per session, and may run concurrently with browser/work execution without holding the workstation mutation lease or browser lock.
-- Stage 1A implementation contract: [Stage 1A Trust, Recovery, and Concurrent Conversation](stage1a-trust-recovery-conversation-contract.md), pending explicit contract approval.
+- Stage 1A implementation contract: [Stage 1A Trust, Recovery, and Concurrent Conversation](stage1a-trust-recovery-conversation-contract.md), pending explicit contract approval. Review target digest `6d686506c8ce336c4b011cfc8c655a8d936dc3adfd5afb1dcbf9428c9a31f96f` (SHA-256 of the contract text on 2026-12-14); owner approval status: not granted, independent review not yet returned.

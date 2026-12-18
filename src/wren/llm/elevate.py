@@ -95,8 +95,8 @@ class PromptElevator:
 
         self.model = model
         # Conversation quality: 'auto' routes to the fastest/weakest model.
-        # Converse gets its own stronger default; override with WREN_CONVERSE_MODEL.
-        self.converse_model = os.environ.get("WREN_CONVERSE_MODEL", "claude-sonnet-4-5")
+        # Converse gets a fast default; override with WREN_CONVERSE_MODEL.
+        self.converse_model = os.environ.get("WREN_CONVERSE_MODEL", "claude-haiku-4-5")
         # A router-backed converse turn can exceed 15 s; WREN_LLM_TIMEOUT lifts the
         # client ceiling so Ren stops aborting a generation the router is still serving.
         self.timeout = float(os.environ.get("WREN_LLM_TIMEOUT", "") or timeout)
@@ -258,7 +258,7 @@ class PromptElevator:
                 elevated_text=reply,
                 diff="",
                 intent_preserved=True,
-                model=self.model,
+                model=self.converse_model,
                 fallback_used=False,
                 mode="talk",
             )

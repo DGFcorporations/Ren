@@ -15,18 +15,39 @@ MCP_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
 }
+LOOPBACK_ORIGIN = "http://127.0.0.1"
 
 
-def _initialize(client: TestClient) -> str:
+def mcp_headers(token: str) -> dict:
+    return {**MCP_HEADERS, "authorization": f"Bearer {token}"}
+
+
+def local_client(app, **kwargs):
+    client = TestClient(app, base_url=LOOPBACK_ORIGIN, headers={"origin": LOOPBACK_ORIGIN}, **kwargs)
+    client.get("/")
+    return client
+
+
+def _initialize(client: TestClient, token: str) -> str:
     res = client.post(
         "/mcp",
-        headers=MCP_HEADERS,
+        headers=mcp_headers(token),
         json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
               "params": {"protocolVersion": "2025-03-26", "capabilities": {},
                          "clientInfo": {"name": "t", "version": "1"}}},
     )
     assert res.status_code == 200, res.text
     return res.headers["mcp-session-id"]
+
+
+def _tools_call(client: TestClient, token: str, sid: str, msg_id: int, name: str, arguments: dict) -> dict:
+    res = client.post(
+        "/mcp",
+        headers={**mcp_headers(token), "mcp-session-id": sid},
+        json={"jsonrpc": "2.0", "id": msg_id, "method": "tools/call",
+              "params": {"name": name, "arguments": arguments}},
+    )
+    return res.json()["result"]
 
 
 # ---------------- term corrections ----------------
@@ -61,14 +82,21 @@ def test_corrections_env_override(monkeypatch):
 # ---------------- remote-agent yield lease ----------------
 
 def test_remote_session_blocks_local_actions_and_releases(tmp_path, monkeypatch):
-    """Full lifecycle: MCP request sets the lease → local mutating REST 409s →
-    release endpoint clears it → local actions work again."""
+    """Full lifecycle: a remote mutation takes the lease → local mutating REST 409s →
+    release endpoint clears it → local actions work again. Reads never seize the workstation."""
     monkeypatch.setenv("WREN_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("WREN_AUTH_TOKEN", raising=False)
     controller = WrenController(stt_provider="mock")
     assert not controller.remote_session_active
 
-    with TestClient(create_app(controller)) as client:
-        _initialize(client)  # any /mcp request extends the lease
+    with local_client(create_app(controller, auth_token="master-token")) as client:
+        sid = _initialize(client, "master-token")
+        assert _tools_call(client, "master-token", sid, 2, "ren_status", {})["isError"] is False
+        assert not controller.remote_session_active
+
+        dictated = _tools_call(client, "master-token", sid, 3, "ren_dictate", {"text": "hello"})
+        assert dictated["isError"] is False
         assert controller.remote_session_active
 
         # Monitoring stays up — status is a GET.
@@ -80,20 +108,14 @@ def test_remote_session_blocks_local_actions_and_releases(tmp_path, monkeypatch)
         res = client.post("/api/dictate", json={"text": "hello"})
         assert res.status_code == 409
         assert res.json()["error"] == "remote_agent_session"
-        assert client.post("/api/converse", json={"text": "hi"}).status_code == 409
         assert client.post("/api/mode", json={"mode": "agent"}).status_code == 409
 
-        # Escape hatches stay open.
+        # Side-by-side conversation and escape hatches stay open.
+        assert client.post("/api/converse", json={"text": "hi"}).status_code == 200
         assert client.post("/api/conversation/clear").status_code == 200
 
         # MCP tools keep working during the lease.
-        sid = _initialize(client)
-        res = client.post(
-            "/mcp", headers={**MCP_HEADERS, "mcp-session-id": sid},
-            json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                  "params": {"name": "ren_status", "arguments": {}}},
-        )
-        assert res.json()["result"]["isError"] is False
+        assert _tools_call(client, "master-token", sid, 4, "ren_status", {})["isError"] is False
 
         # User kill-switch returns control.
         res = client.post("/api/session/release")
@@ -127,7 +149,7 @@ def test_ui_geometry_not_blocked_during_session(tmp_path, monkeypatch):
     monkeypatch.setenv("WREN_WORKSPACE", str(tmp_path))
     controller = WrenController(stt_provider="mock")
     hooks = MagicMock()
-    with TestClient(create_app(controller, window_hooks=hooks)) as client:
+    with local_client(create_app(controller, auth_token="master-token", window_hooks=hooks)) as client:
         controller.touch_remote_session()
         res = client.post("/api/ui/hitregion", json={"region": "orb"})
         assert res.status_code == 200

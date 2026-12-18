@@ -122,7 +122,7 @@
 - Unknown or write-classified MCP tool under read scope: deny through existing MCPError.
 - Unapproved, mismatched, active, or terminal non-completed action: return an action envelope error without mutation.
 - Concurrent approval replay: one atomic claim executes; the other request does not invoke the mutation.
-- Recovery: non-executing active actions become `interrupted`; executing actions become `uncertain`.
+- Recovery (Stage 1A supersession of this section's earlier general rule): pending actions and approved-but-unclaimed actions, with their durable approvals, survive restart and remain exactly continuable. Any other non-executing active action recovers as `interrupted`; an action already claimed/executing recovers as `uncertain`. Each transition writes one durable recovery event in the same transaction, and no interrupted or uncertain action is retried automatically. This is an explicit Stage 1A change to the recovery rule only; the Stage 0 boundary findings and evidence above stand unchanged.
 - Secret live-context path: skip the file; preserve other valid snapshots.
 - Android ACTION_SET_TEXT failure: return `false`; never paste clipboard content.
 
@@ -132,7 +132,7 @@
 - Manual / Live Verification: Android debug build; optional device check that a failed ACTION_SET_TEXT reports failure and leaves the focused field unchanged.
 - Python Verification: `461 passed, 143 subtests passed in 150.92s` in a network-isolated sandbox with loopback, Xvfb, non-root Chromium, read-only source, and private writable artifacts.
 - Changed-File Lint: Ruff passed for every changed Python source and test file.
-- Full-Repository Lint: two pre-existing E501 violations remain in out-of-scope `src/wren/browser/session.py:45` and `src/wren/browser/session.py:136`.
+- Full-Repository Lint: the two pre-existing E501 violations in `src/wren/browser/session.py` were wrapped during Stage 1A, which brought that file inside its blast radius; `src/wren` and `tests/wren` now report only the unrelated `tests/wren/test_voice_pipeline.py` import-order finding.
 - Android Verification Blocker: `./gradlew --offline --no-daemon :app:assembleDebug` could not start because Gradle 8.9 is not cached and the isolated sandbox cannot resolve `services.gradle.org`; no Android compilation was performed. Source-contract coverage passed.
 - Post-Implementation Audit: PASS. Blast radius matched; all seven invariants have regression coverage; all three approval continuation call sites pass tool, arguments, and agent; no secret material or unrelated source changes were introduced.
 - Status: AUDITED (2026-11-28)

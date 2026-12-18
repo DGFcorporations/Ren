@@ -137,13 +137,13 @@ class NeuralTTS:
 
     def _try_quin_gateway(self, spoken: str) -> TTSAudio | None:
         try:
-            with httpx.Client(timeout=self.qwen_timeout) as client:
+            with httpx.Client(timeout=8.0) as client:
                 r = client.post(
                     self.quin_url,
                     json={
                         "input": spoken,
-                        "voice": "longanqian",
-                        "model": "qwen-audio-3.0-realtime-plus",
+                        "voice": "luna_v3.1",
+                        "model": "qwen-audio-3.1-realtime-plus",
                     },
                 )
                 if r.status_code == 200 and r.content:

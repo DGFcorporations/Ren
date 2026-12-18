@@ -140,3 +140,32 @@ def test_client_timeout_env_seam(monkeypatch):
     assert PromptElevator().timeout == 15.0
     monkeypatch.setenv("WREN_LLM_TIMEOUT", "90")
     assert PromptElevator().timeout == 90.0
+
+
+def test_converse_defaults_to_fast_haiku_and_keeps_env_override(monkeypatch):
+    monkeypatch.delenv("WREN_CONVERSE_MODEL", raising=False)
+    elevator = PromptElevator()
+    seen = {}
+
+    def fake_chat_completion(payload):
+        seen["payload"] = payload
+        return "Ready."
+
+    monkeypatch.setattr(elevator, "_chat_completion", fake_chat_completion)
+    elevator.converse("Are you ready?")
+
+    assert seen["payload"]["model"] == "claude-haiku-4-5"
+
+    monkeypatch.setenv("WREN_CONVERSE_MODEL", "claude-sonnet-4-5")
+    overridden = PromptElevator()
+    assert overridden.converse_model == "claude-sonnet-4-5"
+
+
+def test_converse_success_reports_converse_model(monkeypatch):
+    monkeypatch.delenv("WREN_CONVERSE_MODEL", raising=False)
+    elevator = PromptElevator()
+    monkeypatch.setattr(elevator, "_chat_completion", lambda payload: "Ready.")
+
+    result = elevator.converse("Are you ready?")
+
+    assert result.model == "claude-haiku-4-5"

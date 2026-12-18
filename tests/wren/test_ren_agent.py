@@ -1,21 +1,46 @@
 """Ren agent bridge: dictation preview, talk, screen, files, browser guard, MCP."""
 
+import contextvars
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from wren.bridge.workspace import WorkspaceError, WorkspaceWriter
 from wren.browser.session import BrowserError, check_url
 from wren.core.controller import WrenController
+from wren.mcp import server as mcp_server
 from wren.mcp.server import handle
 from wren.ui.orb_preview import create_app
+
+LOOPBACK_ORIGIN = "http://127.0.0.1"
+
+
+@pytest.fixture(autouse=True)
+def isolated_identity_store(tmp_path, monkeypatch):
+    monkeypatch.delenv("WREN_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(
+        mcp_server, "current_agent", contextvars.ContextVar("test_current_agent", default=None)
+    )
+
+
+def local_client(app, **kwargs):
+    """Loopback browser stand-in carrying the local-operator cookie from GET /."""
+    client = TestClient(app, base_url=LOOPBACK_ORIGIN, headers={"origin": LOOPBACK_ORIGIN}, **kwargs)
+    client.get("/")
+    return client
+
+
+def as_master() -> None:
+    mcp_server.current_agent.set({"principal_id": "m" * 64, "name": "master", "scopes": ["*"]})
 
 
 def test_dictation_stages_preview_and_does_not_paste():
     controller = WrenController(stt_provider="mock")
     app = create_app(controller)
-    client = TestClient(app)
+    client = local_client(app)
     res = client.post("/api/dictate", json={"text": "email dana about the lease", "source": "android"})
     assert res.status_code == 200
     body = res.json()
@@ -30,7 +55,7 @@ def test_dictation_stages_preview_and_does_not_paste():
 def test_converse_and_phone_screen_roundtrip():
     controller = WrenController(stt_provider="mock")
     app = create_app(controller)
-    client = TestClient(app)
+    client = local_client(app)
     screen = client.post("/api/screen/phone", json={"package": "com.android.mms", "text": "Draft to Dana"})
     assert screen.status_code == 200
     assert client.get("/api/screen/phone").json()["package"] == "com.android.mms"
@@ -44,8 +69,15 @@ def test_converse_and_phone_screen_roundtrip():
 def test_websocket_dictation_returns_preview():
     controller = WrenController(stt_provider="mock")
     app = create_app(controller)
-    client = TestClient(app)
-    with client.websocket_connect("/ws/connect") as websocket:
+    client = local_client(app)
+    with client.websocket_connect(
+        "/ws/connect",
+        headers={
+            "origin": LOOPBACK_ORIGIN,
+            "host": "127.0.0.1",
+            "cookie": f"wren_local={client.cookies['wren_local']}",
+        },
+    ) as websocket:
         websocket.receive_json()
         websocket.send_json(
             {"action": "dictate", "text": "remind me to call the clinic", "screen": "Calendar"}
@@ -96,10 +128,21 @@ def test_mcp_lists_tools_and_guards_paste():
     assert "ren_browser" in names
     assert "ren_files" in names
     assert "ren_screen_read" in names
-    blocked = handle(
+    anonymous = handle(
         {
             "jsonrpc": "2.0",
             "id": 2,
+            "method": "tools/call",
+            "params": {"name": "ren_paste_commit", "arguments": {}},
+        }
+    )
+    assert anonymous["result"]["isError"] is True
+    assert "denied" in anonymous["result"]["content"][0]["text"]
+    as_master()
+    blocked = handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
             "method": "tools/call",
             "params": {"name": "ren_paste_commit", "arguments": {}},
         }
@@ -112,7 +155,7 @@ def test_browser_act_without_confirm_does_not_launch():
     controller = WrenController(stt_provider="mock")
     controller.browser._ensure = MagicMock(side_effect=AssertionError("browser should not launch"))
     app = create_app(controller)
-    client = TestClient(app)
+    client = local_client(app)
     res = client.post("/api/browser/act", json={"op": "click", "x": 10, "y": 10, "confirm": False})
     assert res.status_code == 200
     body = res.json()
@@ -176,7 +219,7 @@ def test_edit_clipboard_transforms_and_verifies():
     """OpenWhispr parity: LLM edits real clipboard content in place."""
     controller = WrenController(stt_provider="mock")
     app = create_app(controller)
-    client = TestClient(app)
+    client = local_client(app)
     controller.clipboard.write("teh meeting is at 3pm tommorow")
     res = client.post("/api/clipboard/edit", json={"instruction": "fix the spelling"})
     assert res.status_code == 200

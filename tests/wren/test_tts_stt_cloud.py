@@ -112,3 +112,47 @@ def test_silent_dictation_does_not_clobber_existing_draft():
         assert controller.current_draft.id == good.id
         assert controller.current_draft.text == "Keep this good draft."
         assert controller.state == WrenState.DRAFT_READY
+
+
+def test_quin_gateway_uses_verified_qwen_31_luna_route_and_adequate_timeout():
+    observed = {}
+
+    class FakeClient:
+        def __init__(self, timeout):
+            observed["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def post(self, url, **kwargs):
+            observed["url"] = url
+            observed["json"] = kwargs.get("json")
+            resp = MagicMock(status_code=200)
+            resp.content = b"RIFF....WAVE"
+            resp.headers = {"content-type": "audio/wav"}
+            return resp
+
+    tts = NeuralTTS(default_provider="qwen", qwen_timeout=1.5)
+    with (
+        patch("wren.tts.engine.httpx.Client", FakeClient),
+        patch("wren.tts.engine._archive_to_drive_async"),
+    ):
+        result = tts._try_quin_gateway("Ren voice diagnostic.")
+
+    assert result is not None
+    assert result.provider == "qwen"
+    assert observed["url"] == tts.quin_url
+    assert observed["timeout"] == 8.0
+    assert observed["json"] == {
+        "input": "Ren voice diagnostic.",
+        "voice": "luna_v3.1",
+        "model": "qwen-audio-3.1-realtime-plus",
+    }
+
+
+def test_cloud_hybrid_stt_defaults_to_one_second_before_local_fallback():
+    stt = CloudHybridSTT()
+    assert stt.timeout == 1.0

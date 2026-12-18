@@ -86,7 +86,7 @@ class CloudHybridSTT(BaseSTT):
         self,
         bridge_url: str | None = None,
         fallback: BaseSTT | None = None,
-        timeout: float = 8.0,
+        timeout: float = 1.0,
     ):
         base = (bridge_url or os.environ.get("WREN_VOICE_BRIDGE_HOST", "http://127.0.0.1:8787")).rstrip("/")
         self.transcribe_url = (

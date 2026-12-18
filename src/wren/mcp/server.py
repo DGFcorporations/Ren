@@ -38,12 +38,26 @@ local_controller: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
     "wren_local_controller", default=None
 )
 
-# Resolved bearer-token identity ({'name','scopes'}) set per request by the
-# HTTP transport. dispatch() enforces scope on every call: 'read' agents get
-# read-only tools only. stdio leaves it None -> full local access.
+# Resolved caller identity ({'principal_id','name','scopes','installation_id'}) set
+# per request: the HTTP transport resolves the bearer token, stdio resolves through
+# establish_stdio_identity(). dispatch() denies every call without one and enforces
+# the tool's scope with it -- loopback and a successful self-call are not identity.
 current_agent: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "wren_current_agent", default=None
 )
+
+# Credential the stdio bridge presents on every forwarded request. Set only by
+# establish_stdio_identity(); never logged and never reused as the Orb local lane.
+stdio_credential: str | None = None
+
+
+class StdioTrustError(RuntimeError):
+    """The stdio bridge may not run: missing flag or unusable credential."""
+
+
+# Physical browser mutations. Snapshot and navigate stay immediate; these four
+# require a durable AgentWork action approved by a different principal.
+MUTATING_BROWSER_OPS = {"click", "type", "move", "scroll"}
 
 TOOLS = [
     {
@@ -85,7 +99,9 @@ TOOLS = [
     {
         "name": "ren_paste_commit",
         "description": (
-            "Paste the current preview into the focused workstation window. Requires confirm true."
+            "Paste the current preview into the focused workstation window. confirm true "
+            "acknowledges the preview; the paste itself runs only as an AgentWork action "
+            "approved by a different principal. Send action_id back to continue it."
         ),
         "inputSchema": {
             "type": "object",
@@ -96,8 +112,9 @@ TOOLS = [
     {
         "name": "ren_browser",
         "description": (
-            "Control Ren's owned Chromium. snapshot and navigate run immediately. "
-            "click, type, move, and scroll require confirm true."
+            "Control Ren's owned Chromium. snapshot and navigate run immediately; "
+            "click, type, move, and scroll open an AgentWork action that a different "
+            "principal must approve before this caller can continue it with action_id."
         ),
         "inputSchema": {
             "type": "object",
@@ -117,7 +134,10 @@ TOOLS = [
     },
     {
         "name": "ren_files",
-        "description": "List, read, or write files inside WREN_WORKSPACE. Writes require confirm true.",
+        "description": (
+            "List, read, or write files inside WREN_WORKSPACE. A write opens an AgentWork "
+            "action that a different principal must approve; continue it with action_id."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -362,23 +382,26 @@ TOOLS = [
     },
     {
         "name": "ren_work_resolve",
-        "description": "Approve or deny a pending action approval.",
+        "description": (
+            "Approve or deny a pending action. The approver must be a different "
+            "principal than the requester and needs approve or * scope."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action_id": {"type": "string"},
                 "approved": {"type": "boolean"},
+                "reason": {"type": "string"},
             },
             "required": ["action_id", "approved"],
         },
     },
     {
         "name": "ren_work_policy",
-        "description": "Get or set per-agent policy (rate quotas, write allow).",
+        "description": "Get or set this principal's own policy (rate quotas, write allow).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent": {"type": "string"},
                 "get": {"type": "boolean"},
                 "quota_per_min": {"type": "number"},
                 "quota_per_day": {"type": "number"},
@@ -414,97 +437,147 @@ class MCPError(RuntimeError):
     pass
 
 
-_LOCAL_CHAT_CONTROLLER = None
-_LOCAL_LIVE_ENGINE = None
+# The durable lane always speaks the same continuation vocabulary: a caller that is
+# handed an action must be able to send that action back with the same arguments.
+_CONTINUATION_PROPS = {
+    "work": {
+        "type": "boolean",
+        "description": "Request the durable AgentWork lane. Physical mutations always use it.",
+    },
+    "action_id": {
+        "type": "string",
+        "description": "AgentWork action to continue after an independent approval.",
+    },
+    "session_id": {"type": "string", "description": "AgentWork session that owns the action."},
+}
+DURABLE_LANE_TOOLS = frozenset(
+    {
+        "ren_paste_commit",
+        "ren_browser",
+        "ren_files",
+        "ren_work_begin",
+        "ren_work_actions",
+        "ren_work_status",
+        "ren_work_cancel",
+        "ren_work_poll",
+        "ren_work_approvals",
+        "ren_work_resolve",
+        "ren_work_policy",
+    }
+)
 
 
-def _get_local_chat_controller():
-    global _LOCAL_CHAT_CONTROLLER
-    if _LOCAL_CHAT_CONTROLLER is None:
-        try:
-            from wren.targets.chat_windows import DesktopChatController
-        except ImportError:
-            from chat_windows import DesktopChatController  # type: ignore[no-redef]
-        _LOCAL_CHAT_CONTROLLER = DesktopChatController()
-    return _LOCAL_CHAT_CONTROLLER
+def _close_tool_schemas(tools: list[dict]) -> None:
+    """Every declared schema is closed, so a caller cannot smuggle a new argument."""
+    for tool in tools:
+        schema = tool["inputSchema"]
+        schema["additionalProperties"] = False
+        if tool["name"] in DURABLE_LANE_TOOLS:
+            schema.setdefault("properties", {}).update(_CONTINUATION_PROPS)
 
 
-def _get_local_live_engine():
-    global _LOCAL_LIVE_ENGINE
-    if _LOCAL_LIVE_ENGINE is None:
-        try:
-            from wren.core.live_context import LiveConversationEngine
-        except ImportError:
-            from live_context import LiveConversationEngine  # type: ignore[no-redef]
-        _LOCAL_LIVE_ENGINE = LiveConversationEngine()
-    return _LOCAL_LIVE_ENGINE
+_close_tool_schemas(TOOLS)
 
 
-def _request(method: str, path: str, payload: dict | None = None, timeout: float = 30) -> dict:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
-    base = (request_base_url.get() or REN_URL).rstrip("/")
-    req = urllib.request.Request(
-        base + path,
-        data=data,
-        method=method,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-    )
+
+def _principal() -> dict:
+    """The resolved caller identity. Nothing in the durable lane runs without it."""
+    agent = current_agent.get()
+    if not isinstance(agent, dict) or not agent.get("principal_id"):
+        raise MCPError("unauthenticated principal denied tool call")
+    return agent
+
+
+def _raw_request(
+    method: str, url: str, *, data: bytes | None = None, headers: dict | None = None, timeout: float = 30
+) -> dict:
+    request = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             return json.loads(body) if body else {}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise MCPError(f"{method} {path} failed ({exc.code}): {detail[:400]}") from exc
+        raise MCPError(f"{method} {url} failed ({exc.code}): {detail[:400]}") from exc
     except urllib.error.URLError as exc:
         raise MCPError(
             f"Ren is not reachable at {REN_URL}. Start it with ./run_ren.sh. {exc.reason}"
         ) from exc
 
 
-def _handle_live_context_local(controller: Any, args: dict) -> dict:
-    """Handle ren_live_context against the live controller."""
+def _request(method: str, path: str, payload: dict | None = None, timeout: float = 30) -> dict:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    base = (request_base_url.get() or REN_URL).rstrip("/")
+    headers = {"content-type": "application/json", "accept": "application/json"}
+    if stdio_credential:
+        headers["authorization"] = f"Bearer {stdio_credential}"
+    return _raw_request(method, base + path, data=data, headers=headers, timeout=timeout)
+
+
+def establish_stdio_identity(*, trusted_local: bool) -> dict:
+    """Resolve the stdio bridge's principal against the running Ren, or refuse to start.
+
+    Loopback is not identity: the operator must pass --trusted-local *and* supply a
+    credential in WREN_STDIO_TOKEN that the workstation itself accepts. The credential
+    is never logged and never buys the Orb's local-operator lane.
+    """
+    global stdio_credential
+    if not trusted_local:
+        raise StdioTrustError("stdio bridge requires --trusted-local; loopback alone grants no identity")
+    token = os.environ.get("WREN_STDIO_TOKEN", "").strip()
+    if not token:
+        raise StdioTrustError("stdio bridge requires a credential in WREN_STDIO_TOKEN")
+    stdio_credential = token
     try:
-        from wren.core.live_context import LiveContextSnapshotter
-    except ImportError:
-        from live_context import LiveContextSnapshotter  # type: ignore[no-redef]
+        principal = _request("GET", "/api/whoami")
+    except MCPError as exc:
+        stdio_credential = None
+        raise StdioTrustError(f"stdio authorization failed: {str(exc)[:180]}") from exc
+    if not isinstance(principal, dict) or not principal.get("principal_id"):
+        stdio_credential = None
+        raise StdioTrustError("stdio authorization failed: workstation returned no principal")
+    if not principal.get("installation_id"):
+        stdio_credential = None
+        raise StdioTrustError(
+            "stdio authorization failed: workstation returned no installation binding"
+        )
+    agent = {
+        "principal_id": str(principal["principal_id"]),
+        "name": str(principal.get("name") or "stdio"),
+        "scopes": [str(scope) for scope in principal.get("scopes") or []],
+        "installation_id": str(principal["installation_id"]),
+    }
+    current_agent.set(agent)
+    return agent
 
-    snapshotter = getattr(controller, "_live_snapshotter", None)
-    if snapshotter is None:
-        snapshotter = LiveContextSnapshotter()
-        controller._live_snapshotter = snapshotter
 
-    include_screenshot = bool(args.get("include_screenshot", False))
-    include_files = bool(args.get("include_files", True))
-    include_windows = bool(args.get("include_windows", True))
-    file_paths = args.get("file_paths") or []
+def _live_snapshotter(controller: Any):
+    snap = getattr(controller, "live_snapshotter", None)
+    if snap is None:
+        raise MCPError("live context is not ready: Ren serves it from the Orb app")
+    return snap
 
-    return snapshotter.capture(
-        include_files=include_files,
-        include_windows=include_windows,
-        include_screenshot=include_screenshot,
-        file_paths=file_paths or None,
+
+def _live_engine(controller: Any):
+    engine = getattr(controller, "live_engine", None)
+    if engine is None:
+        raise MCPError("live context is not ready: Ren serves it from the Orb app")
+    return engine
+
+
+def _handle_live_context_local(controller: Any, args: dict) -> dict:
+    """Handle ren_live_context against the controller's one snapshotter."""
+    return _live_snapshotter(controller).capture(
+        include_files=bool(args.get("include_files", True)),
+        include_windows=bool(args.get("include_windows", True)),
+        include_screenshot=bool(args.get("include_screenshot", False)),
+        file_paths=args.get("file_paths") or None,
     )
 
 
 def _handle_live_converse_local(controller: Any, args: dict) -> dict:
-    """Handle ren_live_converse against the live controller."""
-    try:
-        from wren.core.live_context import LiveConversationEngine
-    except ImportError:
-        from live_context import LiveConversationEngine  # type: ignore[no-redef]
-
-    engine = getattr(controller, "_live_conversation_engine", None)
-    if engine is None:
-        snapshotter = getattr(controller, "_live_snapshotter", None)
-        if snapshotter is None:
-            from wren.core.live_context import LiveContextSnapshotter
-            snapshotter = LiveContextSnapshotter()
-            controller._live_snapshotter = snapshotter
-        engine = LiveConversationEngine(controller=controller, snapshotter=snapshotter)
-        controller._live_conversation_engine = engine
-
-    return engine.converse(
+    """Handle ren_live_converse against the controller's one live engine."""
+    return _live_engine(controller).converse(
         args.get("text", ""),
         role=args.get("role", "user"),
         include_screenshot=bool(args.get("include_screenshot", False)),
@@ -515,27 +588,11 @@ def _handle_live_converse_local(controller: Any, args: dict) -> dict:
 
 
 def _handle_live_history_local(controller: Any, args: dict) -> dict:
-    """Handle ren_live_history against the live controller."""
-    try:
-        from wren.core.live_context import LiveConversationEngine
-    except ImportError:
-        from live_context import LiveConversationEngine  # type: ignore[no-redef]
-
-    engine = getattr(controller, "_live_conversation_engine", None)
-    if engine is None:
-        snapshotter = getattr(controller, "_live_snapshotter", None)
-        if snapshotter is None:
-            from wren.core.live_context import LiveContextSnapshotter
-            snapshotter = LiveContextSnapshotter()
-            controller._live_snapshotter = snapshotter
-        engine = LiveConversationEngine(controller=controller, snapshotter=snapshotter)
-        controller._live_conversation_engine = engine
-
-    op = args.get("op", "get")
-    limit = int(args.get("limit", 30))
-    if op == "clear":
+    """Handle ren_live_history against the controller's one live engine."""
+    engine = _live_engine(controller)
+    if args.get("op", "get") == "clear":
         return engine.clear_history()
-    return {"turns": engine.get_history(limit=limit)}
+    return {"turns": engine.get_history(limit=int(args.get("limit", 30)))}
 
 
 def _run_execute(
@@ -547,80 +604,116 @@ def _run_execute(
     require_approval: bool = False,
     verify_fn=None,
     write: bool = False,
+    expected_postcondition: dict | None = None,
 ) -> dict:
     """Route a mutating tool through the AgentWorkspace ledger + approval bridge."""
-    ws, session_id, agent = _agentwork_session(controller, args)
+    ws, session_id, principal = _agentwork_session(controller, args)
     return ws.execute(
         session_id,
-        agent,
+        principal,
         name,
         args,
         fn,
         require_approval=require_approval,
-        approval_summary={"tool": name, "args": {k: v for k, v in args.items() if k != "work"}},
+        expected_postcondition=expected_postcondition,
         verify_fn=verify_fn,
         write=write,
     )
 
 
-def _agentwork_session(controller: Any, args: dict, agent: str | None = None) -> tuple:
-    """Resolve session_id + agent for work tiles."""
-    agent = agent or (current_agent.get() or {}).get("name") or "agent"
-    session_id = (args.get("session_id") or "").strip() or None
+def _continuation(controller: Any, name: str, args: dict, action_id: str, fn, verify_fn) -> dict:
+    """Resume a durable action this caller owns that an independent principal approved."""
     ws = controller.agentwork
-    sess = ws.begin(session_id or uuid.uuid4().hex, agent)
-    return ws, sess["session_id"], agent
+    principal = _principal()
+    action = ws.ledger.get_action(action_id, principal)
+    session_id = (args.get("session_id") or "").strip() or action["session_id"]
+    ws.ledger.get_session(session_id, principal)
+    return ws.execute_after_approval(
+        action_id,
+        fn,
+        verify_fn,
+        principal=principal,
+        tool=name,
+        args=args,
+        session_id=session_id,
+    )
+
+
+def _agentwork_session(controller: Any, args: dict) -> tuple:
+    """Resolve (workspace, session_id, principal) for the durable work lane."""
+    principal = _principal()
+    ws = controller.agentwork
+    session_id = (args.get("session_id") or "").strip() or uuid.uuid4().hex
+    context = args.get("context") if isinstance(args.get("context"), dict) else None
+    sess = ws.begin(session_id, principal, context)
+    return ws, sess["session_id"], principal
 
 
 def _handle_work_begin(controller: Any, args: dict) -> dict:
-    _, session_id, agent = _agentwork_session(controller, args)
-    sess = controller.agentwork.ledger.get_session(session_id)
-    return {"type": "session_ready", "session_id": session_id, "agent": agent, "created": sess["created"]}
+    _, session_id, principal = _agentwork_session(controller, args)
+    sess = controller.agentwork.ledger.get_session(session_id, principal)
+    return {
+        "type": "session_ready",
+        "session_id": session_id,
+        "agent": sess["agent"],
+        "created": sess["created"],
+    }
+
+
+def _read_scope(controller: Any, args: dict) -> tuple[str | None, dict]:
+    """Principal for a ledger read; a named session must belong to it, an unnamed read stays unfiltered."""
+    principal = _principal()
+    session_id = (args.get("session_id") or "").strip() or None
+    if session_id:
+        controller.agentwork.ledger.get_session(session_id, principal)
+    return session_id, principal
 
 
 def _handle_work_actions(controller: Any, args: dict) -> dict:
-    ws, session_id, _ = _agentwork_session(controller, args)
-    actions = ws.ledger.list_actions(
-        session_id=session_id, status=args.get("status"), limit=args.get("limit", 50)
+    session_id, principal = _read_scope(controller, args)
+    actions = controller.agentwork.ledger.list_actions(
+        principal, session_id=session_id, status=args.get("status"), limit=args.get("limit", 50)
     )
     return {"type": "agentwork_actions", "session_id": session_id, "count": len(actions), "actions": actions}
 
 
 def _handle_work_status(controller: Any, args: dict) -> dict:
-    return controller.agentwork.ledger.get_action(args["action_id"])
+    return controller.agentwork.ledger.get_action(args["action_id"], _principal())
 
 
 def _handle_work_cancel(controller: Any, args: dict) -> dict:
-    return controller.agentwork.ledger.request_cancel(args["action_id"])
+    return controller.agentwork.ledger.request_cancel(args["action_id"], _principal())
 
 
 def _handle_work_poll(controller: Any, args: dict) -> dict:
-    ws, session_id, _ = _agentwork_session(controller, args)
-    events = ws.ledger.poll_events(
-        session_id=session_id, after_id=args.get("after_id", 0), topics=args.get("topics")
+    session_id, principal = _read_scope(controller, args)
+    events = controller.agentwork.ledger.poll_events(
+        principal, session_id=session_id, after_id=args.get("after_id", 0), topics=args.get("topics")
     )
     return {"type": "agentwork_events", "session_id": session_id, "events": events}
 
 
 def _handle_work_approvals(controller: Any, args: dict) -> dict:
-    pending = controller.agentwork.bridge.list_pending()
+    pending = controller.agentwork.bridge.list_pending(_principal())
     return {"type": "pending_approvals", "count": len(pending), "approvals": pending}
 
 
 def _handle_work_resolve(controller: Any, args: dict) -> dict:
-    return controller.agentwork.bridge.resolve(args["action_id"], bool(args["approved"]))
+    return controller.agentwork.bridge.resolve(
+        args["action_id"], bool(args["approved"]), _principal(), reason=args.get("reason")
+    )
 
 
 def _handle_work_policy(controller: Any, args: dict) -> dict:
-    agent = args.get("agent") or (current_agent.get() or {}).get("name") or "agent"
+    principal = _principal()
     if args.get("get"):
-        return controller.agentwork.ledger.get_policy(agent)
-    return controller.agentwork.ledger.set_policy(
-        agent,
-        quota_per_min=args.get("quota_per_min"),
-        quota_per_day=args.get("quota_per_day"),
-        write_allowed=args.get("write_allowed"),
-    )
+        return controller.agentwork.ledger.get_policy(principal)
+    changes = {
+        key: args[key]
+        for key in ("quota_per_min", "quota_per_day", "write_allowed")
+        if args.get(key) is not None
+    }
+    return controller.agentwork.ledger.set_policy(principal, **changes)
 
 
 def _handle_work_route(controller: Any, args: dict) -> dict:
@@ -690,77 +783,66 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
         if name == "ren_paste_preview":
             return controller.paste_preview()
         if name == "ren_paste_commit":
-            if args.get("work"):
-                def _paste():
-                    receipt = controller.paste_current_draft()
-                    return {"status": "pasted", "outcome": receipt.outcome, "evidence": receipt.evidence}
-
-                def verify():
-                    return controller.agentwork.verify.paste_receipt()
-
-                if args.get("action_id"):
-                    return controller.agentwork.execute_after_approval(
-                        args["action_id"],
-                        _paste,
-                        verify,
-                        tool=name,
-                        args=args,
-                        agent=(current_agent.get() or {}).get("name"),
-                    )
-                if args.get("confirm") is not True:
-                    return _run_execute(
-                        controller, name, args, _paste,
-                        require_approval=True, verify_fn=verify, write=True,
-                    )
-                return _run_execute(controller, name, args, _paste, verify_fn=verify, write=True)
             if args.get("confirm") is not True:
                 raise MCPError("ren_paste_commit requires confirm true after the clipboard preview")
-            receipt = controller.paste_current_draft()
-            return {"status": "pasted", "outcome": receipt.outcome, "evidence": receipt.evidence}
+
+            def _paste():
+                receipt = controller.paste_current_draft()
+                return {"status": "pasted", "outcome": receipt.outcome, "evidence": receipt.evidence}
+
+            def verify():
+                return controller.agentwork.verify.paste_receipt()
+
+            action_id = args.get("action_id") or args.get("approval_id")
+            if action_id:
+                return _continuation(controller, name, args, str(action_id), _paste, verify)
+            # confirm is the caller acknowledging the preview, never authority: an
+            # MCP paste runs only after a different principal approves the action.
+            return _run_execute(
+                controller, name, args, _paste,
+                require_approval=True, verify_fn=verify, write=True,
+                expected_postcondition={"type": "paste_receipt"},
+            )
         if name == "ren_browser":
-            if args.get("work"):
-                def _browser():
-                    return controller.browser.act(
-                        args.get("op"),
-                        confirm=True,
-                        url=args.get("url"),
-                        selector=args.get("selector"),
-                        text=args.get("text"),
-                        x=args.get("x"),
-                        y=args.get("y"),
-                        delta_y=args.get("delta_y"),
-                    )
+            op = args.get("op")
+            mutating = op in MUTATING_BROWSER_OPS
+            if op not in {"snapshot", "navigate"} | MUTATING_BROWSER_OPS:
+                raise MCPError("ren_browser op must be snapshot, navigate, click, type, move, or scroll")
+            if not mutating:
+                return controller.browser.act(
+                    op,
+                    url=args.get("url"),
+                    selector=args.get("selector"),
+                    text=args.get("text"),
+                    x=args.get("x"),
+                    y=args.get("y"),
+                    delta_y=args.get("delta_y"),
+                )
 
-                def verify():
-                    return controller.agentwork.verify.browser_state()
+            def _browser():
+                return controller.browser.act(
+                    op,
+                    confirm=True,
+                    url=args.get("url"),
+                    selector=args.get("selector"),
+                    text=args.get("text"),
+                    x=args.get("x"),
+                    y=args.get("y"),
+                    delta_y=args.get("delta_y"),
+                )
 
-                op = args.get("op")
-                mutating = op in {"click", "type", "move", "scroll"}
-                if args.get("action_id"):
-                    return controller.agentwork.execute_after_approval(
-                        args["action_id"],
-                        _browser,
-                        verify,
-                        tool=name,
-                        args=args,
-                        agent=(current_agent.get() or {}).get("name"),
-                    )
-                if mutating and args.get("confirm") is not True:
-                    return _run_execute(
-                        controller, name, args, _browser,
-                        require_approval=True, verify_fn=verify, write=True,
-                    )
-                return _run_execute(controller, name, args, _browser, verify_fn=verify, write=mutating)
-            return controller.browser.act(
-                args.get("op"),
-                confirm=bool(args.get("confirm")),
-                approval_id=args.get("approval_id"),
-                url=args.get("url"),
-                selector=args.get("selector"),
-                text=args.get("text"),
-                x=args.get("x"),
-                y=args.get("y"),
-                delta_y=args.get("delta_y"),
+            def verify():
+                return controller.agentwork.verify.browser_state()
+
+            # A provider-local browser proposal is not a durable approval, so an
+            # MCP caller can never commit one; mutations open an AgentWork action.
+            action_id = args.get("action_id") or args.get("approval_id")
+            if action_id:
+                return _continuation(controller, name, args, str(action_id), _browser, verify)
+            return _run_execute(
+                controller, name, args, _browser,
+                require_approval=True, verify_fn=verify, write=True,
+                expected_postcondition={"type": "browser_state", "op": op},
             )
         if name == "ren_files":
             op = args.get("op")
@@ -768,43 +850,29 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
                 return controller.workspace.list_dir(args.get("path") or ".")
             if op == "read":
                 return controller.workspace.read(args.get("path", ""))
-            if op == "write":
-                if args.get("work"):
-                    def _write():
-                        if args.get("approval_id"):
-                            return controller.workspace.commit_write(args.get("approval_id"))
-                        return controller.workspace.write(
-                            args.get("path", ""), args.get("content", ""), confirm=True
-                        )
+            if op != "write":
+                raise MCPError("ren_files op must be list, read, or write")
 
-                    def verify():
-                        return controller.agentwork.verify.file_written(
-                            args.get("path", ""), args.get("content")
-                        )
-
-                    if args.get("action_id"):
-                        return controller.agentwork.execute_after_approval(
-                            args["action_id"],
-                            _write,
-                            verify,
-                            tool=name,
-                            args=args,
-                            agent=(current_agent.get() or {}).get("name"),
-                        )
-                    if args.get("confirm") is not True and not args.get("approval_id"):
-                        return _run_execute(
-                            controller, name, args, _write,
-                            require_approval=True, verify_fn=verify, write=True,
-                        )
-                    return _run_execute(controller, name, args, _write, verify_fn=verify, write=True)
-                if args.get("approval_id"):
-                    return controller.workspace.commit_write(args.get("approval_id"))
+            def _write():
                 return controller.workspace.write(
-                    args.get("path", ""),
-                    args.get("content", ""),
-                    confirm=bool(args.get("confirm")),
+                    args.get("path", ""), args.get("content", ""), confirm=True
                 )
-            raise MCPError("ren_files op must be list, read, or write")
+
+            def verify():
+                return controller.agentwork.verify.file_written(
+                    args.get("path", ""), args.get("content")
+                )
+
+            # A workspace preview id is a local capability, never remote authority:
+            # an MCP write runs only after a different principal approves the action.
+            action_id = args.get("action_id") or args.get("approval_id")
+            if action_id:
+                return _continuation(controller, name, args, str(action_id), _write, verify)
+            return _run_execute(
+                controller, name, args, _write,
+                require_approval=True, verify_fn=verify, write=True,
+                expected_postcondition={"type": "file_written", "path": args.get("path")},
+            )
         if name == "ren_set_mode":
             new_mode = controller.set_mode(args.get("mode", "elevate"))
             return {"status": "ok", "mode": new_mode}
@@ -878,81 +946,16 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
         raise MCPError(str(exc)) from exc
 
 
-def _handle_live_context_http(args: dict) -> dict:
-    include_screenshot = bool(args.get("include_screenshot", False))
-    include_files = bool(args.get("include_files", True))
-    include_windows = bool(args.get("include_windows", True))
-    file_paths = args.get("file_paths") or []
-    params = urllib.parse.urlencode(
-        {
-            "include_screenshot": str(include_screenshot).lower(),
-            "include_files": str(include_files).lower(),
-            "include_windows": str(include_windows).lower(),
-            "files": ",".join(file_paths),
-        }
-    )
-    try:
-        return _request("GET", f"/api/live/context?{params}")
-    except MCPError:
-        from wren.core.live_context import LiveContextSnapshotter
-
-        return LiveContextSnapshotter().capture(
-            include_files=include_files,
-            include_windows=include_windows,
-            include_screenshot=include_screenshot,
-            file_paths=file_paths or None,
-        )
-
-
-def _handle_live_converse_http(args: dict) -> dict:
-    payload = {
-        "text": args.get("text", ""),
-        "role": args.get("role", "user"),
-        "include_screenshot": bool(args.get("include_screenshot", False)),
-        "include_files": bool(args.get("include_files", True)),
-        "include_windows": bool(args.get("include_windows", True)),
-        "file_paths": args.get("file_paths") or [],
-    }
-    try:
-        return _request("POST", "/api/live/converse", payload)
-    except MCPError:
-        from wren.core.live_context import LiveConversationEngine
-
-        return LiveConversationEngine().converse(
-            payload["text"],
-            role=payload["role"],
-            include_screenshot=payload["include_screenshot"],
-            include_files=payload["include_files"],
-            include_windows=payload["include_windows"],
-            file_paths=payload["file_paths"] or None,
-        )
-
-
-def _handle_live_history_http(args: dict) -> dict:
-    op = args.get("op", "get")
-    limit = int(args.get("limit", 30))
-    if op == "clear":
-        try:
-            return _request("DELETE", "/api/live/history")
-        except MCPError:
-            from wren.core.live_context import LiveConversationEngine
-
-            return LiveConversationEngine().clear_history()
-    try:
-        return _request("GET", f"/api/live/history?limit={limit}")
-    except MCPError:
-        from wren.core.live_context import LiveConversationEngine
-
-        return {"turns": LiveConversationEngine().get_history(limit=limit)}
-
-
 def dispatch(name: str, args: dict) -> dict:
-    # Per-agent scope gate: tokens resolve to {'name','scopes'} upstream;
-    # 'read'-scoped agents get read-only tools. None (stdio/local) = full.
+    # Every tool call carries a resolved principal: the HTTP transport resolves the
+    # bearer token, stdio resolves through establish_stdio_identity(). No principal,
+    # no tool — loopback and a successful self-call are not identity.
     from wren.core.auth import tool_allowed
 
     agent = current_agent.get()
-    if agent is not None and not tool_allowed(agent, name, args):
+    if agent is None:
+        raise MCPError(f"unauthenticated principal denied tool {name}")
+    if not tool_allowed(agent, name, args):
         raise MCPError(f"agent '{agent.get('name')}' scope denied tool {name}")
     # In-process MCP transport: run the tool directly against the live
     # controller. No HTTP call to the REST API, so a proxy (Cloudflare) can
@@ -1029,30 +1032,32 @@ def dispatch(name: str, args: dict) -> dict:
     if name == "ren_speak":
         return _request("POST", "/api/speak", {"text": args.get("text", "")})
     if name == "ren_live_context":
-        engine = _get_local_live_engine()
-        return engine.snapshotter.capture(
-            include_files=bool(args.get("include_files", True)),
-            include_windows=bool(args.get("include_windows", True)),
-            include_screenshot=bool(args.get("include_screenshot", False)),
-            file_paths=args.get("file_paths") or None,
+        params = urllib.parse.urlencode(
+            {
+                "include_screenshot": str(bool(args.get("include_screenshot", False))).lower(),
+                "include_files": str(bool(args.get("include_files", True))).lower(),
+                "include_windows": str(bool(args.get("include_windows", True))).lower(),
+                "files": ",".join(args.get("file_paths") or []),
+            }
         )
+        return _request("GET", f"/api/live/context?{params}")
     if name == "ren_live_converse":
-        engine = _get_local_live_engine()
-        return engine.converse(
-            args.get("text", ""),
-            role=args.get("role", "user"),
-            include_screenshot=bool(args.get("include_screenshot", False)),
-            include_files=bool(args.get("include_files", True)),
-            include_windows=bool(args.get("include_windows", True)),
-            file_paths=args.get("file_paths") or None,
+        return _request(
+            "POST",
+            "/api/live/converse",
+            {
+                "text": args.get("text", ""),
+                "role": args.get("role", "user"),
+                "include_screenshot": bool(args.get("include_screenshot", False)),
+                "include_files": bool(args.get("include_files", True)),
+                "include_windows": bool(args.get("include_windows", True)),
+                "file_paths": args.get("file_paths") or [],
+            },
         )
     if name == "ren_live_history":
-        engine = _get_local_live_engine()
-        op = args.get("op", "get")
-        limit = int(args.get("limit", 30))
-        if op == "clear":
-            return engine.clear_history()
-        return {"turns": engine.get_history(limit=limit)}
+        if args.get("op", "get") == "clear":
+            return _request("DELETE", "/api/live/history")
+        return _request("GET", f"/api/live/history?limit={int(args.get('limit', 30))}")
     if name.startswith("ren_work_") or name == "ren_visual_query":
         raise MCPError(
             f"{name} requires the live HTTP MCP transport (in-process controller); "
@@ -1111,7 +1116,21 @@ def _format_tool_content(result: dict) -> list[dict]:
     return blocks
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="ren-mcp", description="Ren MCP stdio bridge")
+    parser.add_argument(
+        "--trusted-local",
+        action="store_true",
+        help="assert this bridge runs on the workstation that owns Ren; required with WREN_STDIO_TOKEN",
+    )
+    args = parser.parse_args(argv)
+    try:
+        establish_stdio_identity(trusted_local=args.trusted_local)
+    except StdioTrustError as exc:
+        print(f"ren-mcp: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
     for line in sys.stdin:
         raw = line.strip()
         if not raw:

@@ -91,7 +91,7 @@ def test_index_does_not_publish_a_personal_address(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     controller = WrenController(stt_provider="mock", model="auto")
     app = create_app(controller, auth_token="page-token")
-    body = TestClient(app).get("/").text
+    body = TestClient(app, base_url="http://127.0.0.1").get("/").text
     connect = body.split('id="connect-body"', 1)[1]
     assert "not detected" in connect
     assert re.search(r"\d+\.\d+\.\d+\.\d+", connect) is None

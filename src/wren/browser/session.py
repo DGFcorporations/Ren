@@ -42,7 +42,9 @@ class BrowserController:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
-            raise BrowserError("Playwright is not installed. Run: python -m playwright install chromium") from exc
+            raise BrowserError(
+                "Playwright is not installed. Run: python -m playwright install chromium"
+            ) from exc
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=False)
@@ -133,7 +135,14 @@ class BrowserController:
             url = page.url
             title = page.title()
         self._pending.pop(approval_id, None)
-        return {"type": "browser_done", "op": op, "url": url, "title": title, "committed": True, "headed": self._headed}
+        return {
+            "type": "browser_done",
+            "op": op,
+            "url": url,
+            "title": title,
+            "committed": True,
+            "headed": self._headed,
+        }
 
     def act(
         self,

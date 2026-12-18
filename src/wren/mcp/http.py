@@ -18,7 +18,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import CallToolResult, TextContent, Tool
 from starlette.responses import JSONResponse
 
-from wren.core.auth import ADMIN_TOOLS, APPROVE_TOOLS, WRITE_TOOLS, tool_allowed
+from wren.core.auth import ADMIN_TOOLS, APPROVE_TOOLS, KNOWN_TOOLS, WRITE_TOOLS, tool_allowed
 from wren.mcp import server as bridge
 from wren.mcp.server import TOOLS
 
@@ -68,9 +68,15 @@ class McpHttpTransport:
         @self.server.call_tool()
         async def _call_tool(name: str, arguments: dict) -> CallToolResult:
             agent = bridge.current_agent.get()
-            if not tool_allowed(agent, name, arguments):
+            if name not in KNOWN_TOOLS:
                 return CallToolResult(
-                    content=[TextContent(type="text", text="authorization denied")],
+                    content=[TextContent(type="text", text=f"Unknown tool {name}")],
+                    isError=True,
+                )
+            if not tool_allowed(agent, name, arguments):
+                label = (agent or {}).get("name", "unauthenticated")
+                return CallToolResult(
+                    content=[TextContent(type="text", text=f"agent '{label}' scope denied tool {name}")],
                     isError=True,
                 )
             if name in MUTATING_TOOLS:

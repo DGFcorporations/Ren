@@ -443,3 +443,10 @@ OUTER
 - **No commits/pushes:** not authorized.
 - **Downstream consumers:** Stage 1B research coordinator, Stage 2 adapters, Stage 3 service hardening/certification.
 - **Completion definition:** all acceptance cases pass, full suite exit 0, changed-file Ruff clean, audit PASS, and live checks completed or explicitly blocked.
+
+### Verification record 2026-12-14
+
+- **Sandboxed suite:** network-isolated `unshare -Urn` + Bubblewrap, Xvfb `:99`, read-only `/work`, private `/tmp`, running from the repository root, exit `0`: `31 passed` (identity/runtime-lock/conversation), `122 passed` (auth-token/agentwork/delegation/buffer), `105 passed` (mcp-http/orb-ui/connect/file-ingest/remote-yield/live-context/ren-agent/cli-hotkey), `331 passed` (full `tests/wren`), `ruff --no-cache` clean for every file in §5.
+- **Sandbox deviation:** the §8 command binds `/home/chandler/.cache/ms-playwright`, which does not exist on this host, so `bwrap` aborts before the first test. The run binds it only when present and sets `XDG_RUNTIME_DIR`; Chromium comes from `/usr`, and `--chdir /tmp` keeps the read-only checkout clean. `ruff` needs `--no-cache` because `/work` is read-only.
+- **Blast-radius audit:** uncommitted changes also touch `src/wren/llm/elevate.py`, `src/wren/stt/engine.py` and `src/wren/tts/engine.py` (plus `tests/wren/test_elevate.py`, `tests/wren/test_tts_stt_cloud.py`), none of which appear in §5. They are converse-model default, STT timeout and Qwen TTS payload changes with no Stage 1A dependency, and must be split out of any Stage 1A commit or admitted by an explicit amendment.
+- **Still open:** the §8 manual/live checks (two-process lock exclusion, Orb conversation during a controlled remote browser workflow, local human-confirmation path, restart matrix) and the independent PASS plus owner approval above. Status stays `UNDER_REVIEW`; the verification record is evidence, not approval.

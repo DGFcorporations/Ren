@@ -148,13 +148,38 @@ def test_tampered_installation_or_principal_metadata_is_rejected(identity_home):
 
 def test_missing_key_after_principals_exist_fails_without_rekeying(identity_home):
     config = identity_home / "wren"
-    load_or_create_installation_key(config, principals_exist=False)
+    key = load_or_create_installation_key(config, principals_exist=False)
+    (config / "agent-tokens.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "installation_id": derive_installation_id(key),
+                "tokens": {
+                    "agent-token": {
+                        "name": "agent",
+                        "scopes": ["read"],
+                        "principal_id": derive_principal_id(key, "agent-token"),
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     (config / "principal-hmac-key").unlink()
     with pytest.raises(IdentityError):
         validate_installation_key(config, principals_exist=True)
     assert not (config / "principal-hmac-key").exists()
     with pytest.raises(IdentityError):
         resolve_agent("master-token", "master-token")
+    assert not (config / "principal-hmac-key").exists()
+
+
+def test_fresh_install_without_principal_records_creates_the_key(identity_home):
+    config = identity_home / "wren"
+    assert not (config / "principal-hmac-key").exists()
+    agent = resolve_agent("master-token", "master-token")
+    assert agent["name"] == "master"
+    assert stat.S_IMODE((config / "principal-hmac-key").stat().st_mode) == 0o600
 
 
 def test_unsafe_key_permissions_and_malformed_key_fail_closed(identity_home):

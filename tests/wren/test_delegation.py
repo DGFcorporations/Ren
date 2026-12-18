@@ -18,6 +18,11 @@ MCP_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
 }
+MASTER = "delegation-master-token"
+
+
+def master_headers() -> dict:
+    return {**MCP_HEADERS, "authorization": f"Bearer {MASTER}"}
 
 READ_TOOL_CASES = {
     "ren_status": {},
@@ -54,6 +59,12 @@ WRITE_TOOLS = {
     "ren_work_cancel",
     "ren_work_resolve",
 }
+
+
+@pytest.fixture(autouse=True)
+def isolated_identity_store(tmp_path, monkeypatch):
+    monkeypatch.delenv("WREN_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 
 
 @pytest.fixture
@@ -215,36 +226,38 @@ def test_brainstorm_path_has_no_memory_injection(controller, monkeypatch):
 # ---------------- MCP tools end-to-end ----------------
 
 def test_mcp_memory_handoff_speak_tools(controller):
-    with TestClient(create_app(controller)) as client:
-        sid = _initialize(client)
+    headers = master_headers()
+    with TestClient(create_app(controller, auth_token=MASTER)) as client:
+        sid = _initialize(client, headers)
         r = _tools_call(client, sid, 2, "ren_agent_hello",
-                        {"name": "bart", "capabilities": ["shell"]})
+                        {"name": "bart", "capabilities": ["shell"]}, headers=headers)
         assert r["isError"] is False
         assert "bart" in controller.memory.agents(fresh_s=600)[0]["name"]
 
         r = _tools_call(client, sid, 3, "ren_memory_remember",
-                        {"key": "tunnel", "value": "ren.corporations.group"})
+                        {"key": "tunnel", "value": "ren.corporations.group"}, headers=headers)
         assert r["isError"] is False
-        r = _tools_call(client, sid, 4, "ren_memory_recall", {"query": "tunnel"})
+        r = _tools_call(client, sid, 4, "ren_memory_recall", {"query": "tunnel"}, headers=headers)
         assert "ren.corporations.group" in r["content"][0]["text"]
 
         r = _tools_call(client, sid, 5, "ren_handoff_create",
-                        {"task": "ssd check", "requires": ["shell"]})
+                        {"task": "ssd check", "requires": ["shell"]}, headers=headers)
         hid = json.loads(r["content"][0]["text"])["id"]
         r = _tools_call(client, sid, 6, "ren_handoff_claim",
-                        {"agent": "bart", "capabilities": ["shell"]})
+                        {"agent": "bart", "capabilities": ["shell"]}, headers=headers)
         assert json.loads(r["content"][0]["text"])["id"] == hid
         r = _tools_call(client, sid, 7, "ren_handoff_complete",
-                        {"id": hid, "result": "all clear"})
+                        {"id": hid, "result": "all clear"}, headers=headers)
         assert json.loads(r["content"][0]["text"])["status"] == "done"
 
 
 def test_mcp_speak_calls_tts(controller, monkeypatch):
     spoken = []
     monkeypatch.setattr(controller, "speak_async", lambda t, provider=None: spoken.append(t))
-    with TestClient(create_app(controller)) as client:
-        sid = _initialize(client)
-        r = _tools_call(client, sid, 2, "ren_speak", {"text": "bart here — done"})
+    headers = master_headers()
+    with TestClient(create_app(controller, auth_token=MASTER)) as client:
+        sid = _initialize(client, headers)
+        r = _tools_call(client, sid, 2, "ren_speak", {"text": "bart here — done"}, headers=headers)
         assert r["isError"] is False
         assert spoken == ["bart here — done"]
 

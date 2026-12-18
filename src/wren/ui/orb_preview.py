@@ -1477,6 +1477,20 @@ def create_app(
             },
         }
 
+    @app.get("/api/whoami")
+    def whoami(request: Request):
+        """Echo the principal the workstation resolved for this request."""
+        agent = getattr(request.state, "agent", None)
+        if agent is None:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        return {
+            "principal_id": agent.get("principal_id"),
+            "name": agent.get("name"),
+            "scopes": list(agent.get("scopes") or []),
+            "installation_id": agent.get("installation_id"),
+            "local_operator": bool(agent.get("local_operator")),
+        }
+
     @app.post("/api/mode")
     def set_mode(req: ModeRequest):
         try:
@@ -1913,7 +1927,8 @@ def create_app(
     @app.websocket("/ws/connect")
     async def websocket_connect(websocket: WebSocket):
         """Bidirectional WebSocket for mobile companion streaming and synchronization."""
-        if not is_allowed_websocket_origin(websocket, websocket.headers.get("origin")):
+        origin = websocket.headers.get("origin")
+        if origin and not is_allowed_websocket_origin(websocket, origin):
             await websocket.close(code=1008, reason="Origin rejected")
             return
 
@@ -1946,6 +1961,10 @@ def create_app(
             )
             return
         websocket.state.agent = agent
+        # The local capability rides a cookie, so its WebSocket must come from the Orb's own origin.
+        if agent.get("local_operator") and not is_allowed_websocket_origin(websocket, origin):
+            await websocket.close(code=1008, reason="Origin rejected")
+            return
 
         await websocket.accept()
         await websocket.send_json({
