@@ -747,6 +747,18 @@ def _handle_visual_query(controller: Any, args: dict) -> dict:
     return {"type": "visual_query_result", "query": args.get("query"), "hits": hits}
 
 
+def _trusted_capabilities(agent: dict, memory: Any) -> list[str]:
+    """Derive capabilities from authenticated token metadata and principal registry only."""
+    caps: set[str] = set()
+    token_caps = agent.get("capabilities")
+    if isinstance(token_caps, list):
+        caps.update(str(c) for c in token_caps if isinstance(c, str))
+    pid = agent.get("principal_id") or ""
+    if pid and hasattr(memory, "capabilities_for_principal"):
+        caps.update(memory.capabilities_for_principal(pid))
+    return sorted(caps)
+
+
 def _record_mcp_span(
     controller: Any,
     tool_name: str,
@@ -931,6 +943,7 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
             return controller.memory.upsert_agent(
                 args.get("name") or agent.get("name", "agent"),
                 args.get("capabilities"),
+                principal_id=agent.get("principal_id"),
             )
         if name == "ren_memory_remember":
             return controller.memory.remember(
@@ -941,22 +954,64 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
         if name == "ren_memory_forget":
             return {"forgotten": controller.memory.forget(args.get("key", ""))}
         if name == "ren_handoff_create":
+            from wren.core.audit_md import append_audit_entry
+
             agent = current_agent.get() or {}
-            return controller.memory.create_handoff(
-                args.get("task", ""), args.get("requires"), created_by=agent.get("name", "mcp")
+            actor = agent.get("name", "mcp")
+            pid = agent.get("principal_id")
+            created = controller.memory.create_handoff(
+                args.get("task", ""),
+                args.get("requires"),
+                created_by=actor,
+                creator_principal=pid,
             )
+            append_audit_entry(
+                "handoff.create",
+                principal_id=created.get("creator_principal") or pid or "anonymous",
+                actor_name=actor,
+                summary=f"id={created.get('id')} task={args.get('task', '')}",
+            )
+            return created
         if name == "ren_handoff_claim":
+            from wren.core.audit_md import append_audit_entry
+
             agent = current_agent.get() or {}
+            actor = agent.get("name", "agent")
+            pid = agent.get("principal_id")
+            caps = _trusted_capabilities(agent, controller.memory)
             claimed = controller.memory.claim_handoff(
-                args.get("agent") or agent.get("name", "agent"), args.get("capabilities")
+                actor, caps, claimant_principal=pid
             )
+            if claimed:
+                append_audit_entry(
+                    "handoff.claim",
+                    principal_id=claimed.get("claimant_principal") or pid or "anonymous",
+                    actor_name=actor,
+                    summary=f"id={claimed.get('id')} task={claimed.get('task', '')}",
+                )
             return claimed or {"status": "no_open_handoffs"}
         if name == "ren_handoff_complete":
-            return controller.memory.complete_handoff(
-                int(args.get("id") or 0), args.get("result", ""), bool(args.get("ok", True))
+            from wren.core.audit_md import append_audit_entry
+
+            agent = current_agent.get() or {}
+            actor = agent.get("name", "agent")
+            pid = agent.get("principal_id")
+            hid = int(args.get("id") or 0)
+            result_text = args.get("result", "")
+            ok = bool(args.get("ok", True))
+            done = controller.memory.complete_handoff(
+                hid, result_text, ok, claimant_principal=pid
             )
+            append_audit_entry(
+                "handoff.complete",
+                principal_id=pid or "anonymous",
+                actor_name=actor,
+                summary=f"id={hid} status={done.get('status')} result={result_text}",
+            )
+            return done
         if name == "ren_handoff_list":
-            return {"handoffs": controller.memory.list_handoffs(args.get("status"))}
+            agent = current_agent.get()
+            return {"handoffs": controller.memory.list_handoffs(args.get("status"), principal=agent)}
         if name == "ren_speak":
             text = (args.get("text") or "").strip()
             if not text:

@@ -1848,9 +1848,12 @@ def create_app(
         capabilities: list[str] = []
 
     @app.post("/api/agents/hello")
-    def agents_hello(req: AgentHelloRequest):
+    def agents_hello(req: AgentHelloRequest, request: Request):
+        agent = getattr(request.state, "agent", None) or {}
         try:
-            return controller.memory.upsert_agent(req.name, req.capabilities)
+            return controller.memory.upsert_agent(
+                req.name, req.capabilities, principal_id=agent.get("principal_id")
+            )
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -1860,25 +1863,57 @@ def create_app(
 
     @app.post("/api/handoffs")
     def handoff_create(req: HandoffCreateRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+
         agent = getattr(request.state, "agent", None) or {}
+        actor = agent.get("name", "rest")
+        pid = agent.get("principal_id")
         try:
-            return controller.memory.create_handoff(
-                req.task, req.requires, created_by=agent.get("name", "rest")
+            created = controller.memory.create_handoff(
+                req.task, req.requires, created_by=actor, creator_principal=pid
             )
+            append_audit_entry(
+                "handoff.create",
+                principal_id=created.get("creator_principal") or pid or "anonymous",
+                actor_name=actor,
+                summary=f"id={created.get('id')} task={req.task}",
+            )
+            return created
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
     @app.get("/api/handoffs")
-    def handoff_list(status: str | None = None):
-        return {"handoffs": controller.memory.list_handoffs(status)}
+    def handoff_list(request: Request, status: str | None = None):
+        agent = getattr(request.state, "agent", None)
+        return {"handoffs": controller.memory.list_handoffs(status, principal=agent)}
 
     class HandoffClaimRequest(BaseModel):
-        agent: str
+        agent: str = ""
         capabilities: list[str] = []
 
     @app.post("/api/handoffs/claim")
-    def handoff_claim(req: HandoffClaimRequest):
-        claimed = controller.memory.claim_handoff(req.agent, req.capabilities)
+    def handoff_claim(req: HandoffClaimRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        agent = getattr(request.state, "agent", None) or {}
+        actor = agent.get("name", "agent")
+        pid = agent.get("principal_id")
+        caps_set: set[str] = set()
+        token_caps = agent.get("capabilities")
+        if isinstance(token_caps, list):
+            caps_set.update(str(c) for c in token_caps if isinstance(c, str))
+        if pid:
+            caps_set.update(controller.memory.capabilities_for_principal(pid))
+        claimed = controller.memory.claim_handoff(
+            actor, sorted(caps_set), claimant_principal=pid
+        )
+        if claimed:
+            append_audit_entry(
+                "handoff.claim",
+                principal_id=claimed.get("claimant_principal") or pid or "anonymous",
+                actor_name=actor,
+                summary=f"id={claimed.get('id')} task={claimed.get('task', '')}",
+            )
         return claimed or {"status": "no_open_handoffs"}
 
     class HandoffCompleteRequest(BaseModel):
@@ -1886,9 +1921,25 @@ def create_app(
         ok: bool = True
 
     @app.post("/api/handoffs/{handoff_id}/complete")
-    def handoff_complete(handoff_id: int, req: HandoffCompleteRequest):
+    def handoff_complete(handoff_id: int, req: HandoffCompleteRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        agent = getattr(request.state, "agent", None) or {}
+        actor = agent.get("name", "agent")
+        pid = agent.get("principal_id")
         try:
-            return controller.memory.complete_handoff(handoff_id, req.result, req.ok)
+            done = controller.memory.complete_handoff(
+                handoff_id, req.result, req.ok, claimant_principal=pid
+            )
+            append_audit_entry(
+                "handoff.complete",
+                principal_id=pid or "anonymous",
+                actor_name=actor,
+                summary=f"id={handoff_id} status={done.get('status')} result={req.result}",
+            )
+            return done
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
