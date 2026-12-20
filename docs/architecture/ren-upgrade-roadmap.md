@@ -67,6 +67,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - `[MODIFY]` `src/wren/ui/orb_preview.py` — trusted-local Orb entry form (cookie lane only).
 - `[MODIFY]` `src/wren/core/auth.py` — scope registration for secret tools.
 - `[NEW]` `tests/wren/test_sealed_secrets.py`.
+- `[MODIFY]` `tests/wren/test_delegation.py` — classify `ren_secret_list` and `ren_secret_request`.
 
 ### S4 — E2EE Device Pairing — Workstation + Android (Lorca clean-room, owner `1B`; depends on S3)
 - `[NEW]` `src/wren/core/pairing.py` — Workstation P-256 identity keypair (mode `0600` in Wren data dir), single-use 120s pairing challenge generator, ECDH P-256 + HKDF-SHA256 + AES-256-GCM envelope open/seal, ECDSA signature verification, per-device registry (`device_id`, `public_key`, `key_generation`, `last_counter`, `revoked_at`), deterministic `principal_id` binding.

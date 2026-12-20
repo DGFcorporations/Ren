@@ -1543,6 +1543,121 @@ def create_app(
             raise HTTPException(status_code=403, detail="Admin or local operator scope required")
         return {"traces": read_traces(path=telemetry.audit_log_path, limit=limit)}
 
+    class SecretSetRequest(BaseModel):
+        name: str
+        value: str
+        origin: str
+        note: str = ""
+
+    class SecretRequestPayload(BaseModel):
+        name: str
+        origin: str
+        reason: str = ""
+
+    @app.get("/api/secrets")
+    def secrets_list():
+        from wren.core.secrets import SealedSecretStore, SecretStoreError
+
+        try:
+            return {"secrets": SealedSecretStore().list_secrets()}
+        except SecretStoreError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/secrets")
+    def secrets_set(req: SecretSetRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+        from wren.core.secrets import SealedSecretStore, SecretStoreError
+
+        agent = getattr(request.state, "agent", None) or {}
+        if not agent.get("local_operator"):
+            raise HTTPException(
+                status_code=403,
+                detail="Secrets may only be entered locally via the Orb",
+            )
+        try:
+            meta = SealedSecretStore().set_secret(
+                req.name, req.value, req.origin, note=req.note
+            )
+            append_audit_entry(
+                "secret.store",
+                principal_id=agent.get("principal_id") or "local:orb",
+                actor_name=agent.get("name") or "local",
+                summary=f"name={meta['name']} origin={meta['origin']}",
+            )
+            return {"status": "stored", **meta}
+        except SecretStoreError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.delete("/api/secrets/{name}")
+    def secrets_delete(name: str, request: Request):
+        from wren.core.audit_md import append_audit_entry
+        from wren.core.secrets import SealedSecretStore, SecretStoreError
+
+        agent = getattr(request.state, "agent", None) or {}
+        if not agent.get("local_operator"):
+            raise HTTPException(
+                status_code=403,
+                detail="Secrets may only be deleted locally via the Orb",
+            )
+        try:
+            deleted = SealedSecretStore().delete_secret(name)
+            append_audit_entry(
+                "secret.delete",
+                principal_id=agent.get("principal_id") or "local:orb",
+                actor_name=agent.get("name") or "local",
+                summary=f"name={name} deleted={deleted}",
+            )
+            return {"status": "deleted", "name": name, "deleted": deleted}
+        except SecretStoreError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.post("/api/secrets/request")
+    def secrets_request(req: SecretRequestPayload, request: Request):
+        import uuid
+
+        from wren.core.audit_md import append_audit_entry
+        from wren.core.secrets import SecretStoreError, normalize_origin, validate_secret_name
+
+        agent = getattr(request.state, "agent", None) or {}
+        try:
+            clean_name = validate_secret_name(req.name)
+            clean_origin = normalize_origin(req.origin)
+        except SecretStoreError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        reason = str(req.reason or "")[:200]
+        session_id = uuid.uuid4().hex
+        ws = controller.agentwork
+        ws.begin(session_id, agent, None)
+        action, _created = ws.ledger.reserve_action(
+            session_id,
+            agent,
+            "ren_secret_request",
+            {"name": clean_name, "origin": clean_origin, "reason": reason},
+        )
+        approval = ws.bridge.open(
+            action["id"],
+            expected_postcondition={
+                "type": "local_orb_secret_entry",
+                "name": clean_name,
+                "origin": clean_origin,
+            },
+        )
+        append_audit_entry(
+            "secret.request",
+            principal_id=agent.get("principal_id") or "anonymous",
+            actor_name=agent.get("name") or "agent",
+            summary=f"name={clean_name} origin={clean_origin}",
+        )
+        return {
+            "type": "secret_request_pending",
+            "action_id": action["id"],
+            "approval_id": approval.get("approval_id") or action["id"],
+            "session_id": session_id,
+            "name": clean_name,
+            "origin": clean_origin,
+            "requires_local_orb_entry": True,
+        }
+
     @app.post("/api/mode")
     def set_mode(req: ModeRequest):
         try:

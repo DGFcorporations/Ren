@@ -30,6 +30,7 @@ READ_TOOLS = {
     "ren_visual_query",
     "ren_converse",
     "ren_live_converse",
+    "ren_secret_list",
 }
 WRITE_TOOLS = {
     "ren_dictate",
@@ -45,6 +46,7 @@ WRITE_TOOLS = {
     "ren_speak",
     "ren_work_begin",
     "ren_work_cancel",
+    "ren_secret_request",
 }
 APPROVE_TOOLS = {"ren_work_resolve"}
 ADMIN_TOOLS = {"ren_work_policy", "ren_trace_list"}

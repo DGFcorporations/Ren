@@ -30,6 +30,7 @@ READ_TOOL_CASES = {
     "ren_paste_preview": {},
     "ren_memory_recall": {},
     "ren_handoff_list": {},
+    "ren_secret_list": {},
     "ren_live_context": {},
     "ren_work_actions": {},
     "ren_work_status": {},
@@ -58,6 +59,7 @@ WRITE_TOOLS = {
     "ren_work_begin",
     "ren_work_cancel",
     "ren_work_resolve",
+    "ren_secret_request",
 }
 
 

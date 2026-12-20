@@ -263,6 +263,27 @@ TOOLS = [
         },
     },
     {
+        "name": "ren_secret_list",
+        "description": "List sealed secret names and bound origins only (never values). Read-only.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ren_secret_request",
+        "description": (
+            "Open a pending approval card requesting that the owner enter a sealed secret "
+            "locally on the Orb for a specific origin. Never returns or accepts secret values."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "origin": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["name", "origin"],
+        },
+    },
+    {
         "name": "ren_speak",
         "description": "Speak text aloud on the workstation through Ren's TTS chain — "
         "remote agents borrow his voice.",
@@ -807,6 +828,47 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
             tel = getattr(controller, "telemetry", None)
             trace_path = getattr(tel, "audit_log_path", None) or default_traces_path()
             return {"traces": read_traces(path=trace_path, limit=int(args.get("limit") or 50))}
+        if name == "ren_secret_list":
+            from wren.core.secrets import SealedSecretStore
+
+            return {"secrets": SealedSecretStore().list_secrets()}
+        if name == "ren_secret_request":
+            from wren.core.audit_md import append_audit_entry
+            from wren.core.secrets import normalize_origin, validate_secret_name
+
+            clean_name = validate_secret_name(args.get("name", ""))
+            clean_origin = normalize_origin(args.get("origin", ""))
+            reason = str(args.get("reason") or "")[:200]
+            ws, session_id, principal = _agentwork_session(controller, args)
+            action, _created = ws.ledger.reserve_action(
+                session_id,
+                principal,
+                "ren_secret_request",
+                {"name": clean_name, "origin": clean_origin, "reason": reason},
+            )
+            approval = ws.bridge.open(
+                action["id"],
+                expected_postcondition={
+                    "type": "local_orb_secret_entry",
+                    "name": clean_name,
+                    "origin": clean_origin,
+                },
+            )
+            append_audit_entry(
+                "secret.request",
+                principal_id=principal.get("principal_id") or "anonymous",
+                actor_name=principal.get("name") or "agent",
+                summary=f"name={clean_name} origin={clean_origin}",
+            )
+            return {
+                "type": "secret_request_pending",
+                "action_id": action["id"],
+                "approval_id": approval.get("approval_id") or action["id"],
+                "session_id": session_id,
+                "name": clean_name,
+                "origin": clean_origin,
+                "requires_local_orb_entry": True,
+            }
         if name == "ren_status":
             # mcp_http_mounted is True by construction: this path only runs
             # when the MCP HTTP transport is active.
@@ -1149,6 +1211,18 @@ def dispatch(name: str, args: dict) -> dict:
     if name == "ren_trace_list":
         limit = max(1, min(500, int(args.get("limit") or 50)))
         return _request("GET", f"/api/traces?limit={limit}")
+    if name == "ren_secret_list":
+        return _request("GET", "/api/secrets")
+    if name == "ren_secret_request":
+        return _request(
+            "POST",
+            "/api/secrets/request",
+            {
+                "name": args.get("name", ""),
+                "origin": args.get("origin", ""),
+                "reason": args.get("reason", ""),
+            },
+        )
     if name == "ren_speak":
         return _request("POST", "/api/speak", {"text": args.get("text", "")})
     if name == "ren_live_context":
