@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from wren.core.auth import resolve_agent, tool_allowed
+from wren.core.auth import ADMIN_TOOLS, resolve_agent, tool_allowed
 from wren.core.controller import WrenController
 from wren.core.identity import derive_installation_id, derive_principal_id, load_or_create_installation_key
 from wren.mcp.server import TOOLS
@@ -306,7 +306,7 @@ def test_resolve_agent_and_scopes(tmp_path, monkeypatch):
 
 
 def test_every_registered_mcp_tool_is_classified():
-    assert {tool["name"] for tool in TOOLS} == set(READ_TOOL_CASES) | WRITE_TOOLS
+    assert {tool["name"] for tool in TOOLS} == set(READ_TOOL_CASES) | WRITE_TOOLS | ADMIN_TOOLS
 
 
 @pytest.mark.parametrize("tool,args", READ_TOOL_CASES.items())
@@ -328,6 +328,7 @@ def test_read_scope_denies_write_tools(tool):
         ("ren_live_history", {"op": "unknown"}),
         ("ren_work_policy", {"get": False}),
         ("ren_work_policy", {}),
+        ("ren_trace_list", {}),
     ],
 )
 def test_read_scope_denies_mutating_or_unknown_operations(tool, args):

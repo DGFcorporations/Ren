@@ -250,6 +250,19 @@ TOOLS = [
         },
     },
     {
+        "name": "ren_trace_list",
+        "description": "List recent server trace spans (admin scope required). Read-only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "description": "Max trace spans to return (1-500, default 50).",
+                }
+            },
+        },
+    },
+    {
         "name": "ren_speak",
         "description": "Speak text aloud on the workstation through Ren's TTS chain — "
         "remote agents borrow his voice.",
@@ -734,6 +747,32 @@ def _handle_visual_query(controller: Any, args: dict) -> dict:
     return {"type": "visual_query_result", "query": args.get("query"), "hits": hits}
 
 
+def _record_mcp_span(
+    controller: Any,
+    tool_name: str,
+    status: str,
+    duration_ms: float,
+    error_type: str | None = None,
+) -> None:
+    """Emit one server-side MCP tool span without logging arguments or raw exceptions."""
+    from wren.wave3.telemetry import TaskTelemetry, default_traces_path
+
+    telemetry = getattr(controller, "telemetry", None)
+    if telemetry is None:
+        telemetry = TaskTelemetry(audit_log_path=default_traces_path())
+    agent = current_agent.get() or {}
+    telemetry.record_span(
+        "mcp.tool",
+        {
+            "tool": tool_name,
+            "principal_id": agent.get("principal_id") or "anonymous",
+        },
+        status=status,
+        duration_ms=duration_ms,
+        error=error_type,
+    )
+
+
 def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
     """Run a tool directly against the live controller, without any HTTP call.
 
@@ -744,7 +783,18 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
     stdio (loopback HTTP) or over MCP-HTTP (direct). Controller failures
     surface as MCPError, exactly like an HTTP 400 from the REST route.
     """
+    import time
+
+    t0 = time.monotonic()
+    span_status = "ok"
+    span_error: str | None = None
     try:
+        if name == "ren_trace_list":
+            from wren.wave3.telemetry import default_traces_path, read_traces
+
+            tel = getattr(controller, "telemetry", None)
+            trace_path = getattr(tel, "audit_log_path", None) or default_traces_path()
+            return {"traces": read_traces(path=trace_path, limit=int(args.get("limit") or 50))}
         if name == "ren_status":
             # mcp_http_mounted is True by construction: this path only runs
             # when the MCP HTTP transport is active.
@@ -940,10 +990,22 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
         if name == "ren_visual_query":
             return _handle_visual_query(controller, args)
         raise MCPError(f"Unknown tool {name}")
-    except MCPError:
+    except MCPError as exc:
+        span_status = "error"
+        span_error = type(exc).__name__
         raise
     except Exception as exc:
+        span_status = "error"
+        span_error = type(exc).__name__
         raise MCPError(str(exc)) from exc
+    finally:
+        _record_mcp_span(
+            controller,
+            name,
+            span_status,
+            round((time.monotonic() - t0) * 1000.0, 3),
+            error_type=span_error,
+        )
 
 
 def dispatch(name: str, args: dict) -> dict:
@@ -1029,6 +1091,9 @@ def dispatch(name: str, args: dict) -> dict:
     if name == "ren_handoff_list":
         qs = f"?status={args['status']}" if args.get("status") else ""
         return _request("GET", f"/api/handoffs{qs}")
+    if name == "ren_trace_list":
+        limit = max(1, min(500, int(args.get("limit") or 50)))
+        return _request("GET", f"/api/traces?limit={limit}")
     if name == "ren_speak":
         return _request("POST", "/api/speak", {"text": args.get("text", "")})
     if name == "ren_live_context":

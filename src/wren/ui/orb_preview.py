@@ -1329,6 +1329,13 @@ def create_app(
         else:
             yield
 
+    from wren.wave3.telemetry import TaskTelemetry, default_traces_path, read_traces
+
+    telemetry = getattr(controller, "telemetry", None)
+    if telemetry is None:
+        telemetry = TaskTelemetry(audit_log_path=default_traces_path())
+        controller.telemetry = telemetry
+
     app = FastAPI(title="Wren Assistant", lifespan=lifespan)
 
     # While a remote MCP agent holds the session lease, these local action
@@ -1349,81 +1356,114 @@ def create_app(
 
     @app.middleware("http")
     async def enforce_nonloopback_auth(request: Request, call_next):
-        local_request = is_exact_loopback_request(request)
-        anonymous_surface = (
-            local_request
-            and request.method == "GET"
-            and request.url.path in {"/", "/api/orb-texture"}
-        )
-        token = extract_token_from_request(request)
+        t0 = time.monotonic()
+        path = request.url.path
+        skip_trace = path in {"/mcp", "/mcp/"}
         agent = None
-        if token:
-            from wren.core.auth import resolve_agent
+        response = None
+        err_name: str | None = None
+        try:
+            local_request = is_exact_loopback_request(request)
+            anonymous_surface = (
+                local_request
+                and request.method == "GET"
+                and path in {"/", "/api/orb-texture"}
+            )
+            token = extract_token_from_request(request)
+            if token:
+                from wren.core.auth import resolve_agent
 
-            try:
-                agent = resolve_agent(token, active_auth_token)
-            except Exception:
-                agent = None
-            if agent is None:
-                return JSONResponse(
+                try:
+                    agent = resolve_agent(token, active_auth_token)
+                except Exception:
+                    agent = None
+                if agent is None:
+                    response = JSONResponse(
+                        status_code=401,
+                        content={"detail": "Unauthorized: valid bearer token required"},
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                    return response
+            elif (
+                local_request
+                and path not in {"/mcp", "/mcp/"}
+                and secrets.compare_digest(
+                    request.cookies.get(LOCAL_COOKIE_NAME, ""), local_capability
+                )
+            ):
+                agent = local_agent
+                if request.method not in {"GET", "HEAD"} and not origin_matches_request(request):
+                    response = JSONResponse(
+                        status_code=403,
+                        content={"detail": "Exact same-origin Origin required for local actions"},
+                    )
+                    return response
+            elif not anonymous_surface:
+                response = JSONResponse(
                     status_code=401,
-                    content={"detail": "Unauthorized: valid bearer token required"},
+                    content={"detail": "Unauthorized: local capability or bearer token required"},
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-        elif (
-            local_request
-            and request.url.path not in {"/mcp", "/mcp/"}
-            and secrets.compare_digest(
-                request.cookies.get(LOCAL_COOKIE_NAME, ""), local_capability
-            )
-        ):
-            agent = local_agent
-            if request.method not in {"GET", "HEAD"} and not origin_matches_request(request):
-                return JSONResponse(
+                return response
+            request.state.agent = agent
+
+            scopes = set((agent or {}).get("scopes") or [])
+            if (
+                agent is not None
+                and not agent.get("local_operator")
+                and request.method != "GET"
+                and path.startswith("/api/")
+                and "*" not in scopes
+                and "write" not in scopes
+            ):
+                response = JSONResponse(
                     status_code=403,
-                    content={"detail": "Exact same-origin Origin required for local actions"},
+                    content={"detail": f"agent '{agent.get('name')}' has read-only scope"},
                 )
-        elif not anonymous_surface:
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Unauthorized: local capability or bearer token required"},
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        request.state.agent = agent
+                return response
 
-        scopes = set((agent or {}).get("scopes") or [])
-        if (
-            agent is not None
-            and not agent.get("local_operator")
-            and request.method != "GET"
-            and request.url.path.startswith("/api/")
-            and "*" not in scopes
-            and "write" not in scopes
-        ):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": f"agent '{agent.get('name')}' has read-only scope"},
-            )
+            if (
+                agent is not None
+                and agent.get("local_operator")
+                and controller.remote_session_active
+                and request.method != "GET"
+                and path in REMOTE_YIELD_PATHS
+            ):
+                response = JSONResponse(
+                    status_code=409,
+                    content={
+                        "error": "remote_agent_session",
+                        "detail": (
+                            "A remote MCP agent is driving Ren; "
+                            "local actions yield until it disconnects."
+                        ),
+                        "retry_after_s": round(
+                            max(0.0, controller._remote_session_until - time.time()), 1
+                        ),
+                    },
+                )
+                return response
 
-        if (
-            agent is not None
-            and agent.get("local_operator")
-            and controller.remote_session_active
-            and request.method != "GET"
-            and request.url.path in REMOTE_YIELD_PATHS
-        ):
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "error": "remote_agent_session",
-                    "detail": "A remote MCP agent is driving Ren; local actions yield until it disconnects.",
-                    "retry_after_s": round(
-                        max(0.0, controller._remote_session_until - time.time()), 1
-                    ),
-                },
-            )
-
-        return await call_next(request)
+            response = await call_next(request)
+            return response
+        except Exception as exc:
+            err_name = type(exc).__name__
+            raise
+        finally:
+            if not skip_trace:
+                status_code = response.status_code if response is not None else 500
+                telemetry.record_span(
+                    "http.request",
+                    {
+                        "route": path,
+                        "method": request.method,
+                        "principal_id": (agent or {}).get("principal_id") or "anonymous",
+                        "http.status_code": status_code,
+                    },
+                    status="ok" if status_code < 400 and err_name is None else "error",
+                    duration_ms=round((time.monotonic() - t0) * 1000.0, 3),
+                    error=err_name,
+                )
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
@@ -1490,6 +1530,18 @@ def create_app(
             "installation_id": agent.get("installation_id"),
             "local_operator": bool(agent.get("local_operator")),
         }
+
+    @app.get("/api/traces")
+    def get_traces(request: Request, limit: int = 50):
+        agent = getattr(request.state, "agent", None)
+        scopes = set((agent or {}).get("scopes") or [])
+        if agent is None or (
+            not agent.get("local_operator")
+            and "*" not in scopes
+            and "admin" not in scopes
+        ):
+            raise HTTPException(status_code=403, detail="Admin or local operator scope required")
+        return {"traces": read_traces(path=telemetry.audit_log_path, limit=limit)}
 
     @app.post("/api/mode")
     def set_mode(req: ModeRequest):

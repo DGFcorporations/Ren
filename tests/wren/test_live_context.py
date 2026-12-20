@@ -99,11 +99,13 @@ def test_mcp_live_context_returns_native_image_block_and_converse_works(tmp_path
 
     from wren.core.controller import WrenController
 
-    monkeypatch.setenv("WREN_WORKSPACE", str(tmp_path))
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    monkeypatch.setenv("WREN_WORKSPACE", str(ws))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     controller = WrenController(stt_provider="mock")
-    (tmp_path / "README.md").write_text("# Ren\n", encoding="utf-8")
-    controller.live_snapshotter = live_context.LiveContextSnapshotter(workspace_root=tmp_path)
+    (ws / "README.md").write_text("# Ren\n", encoding="utf-8")
+    controller.live_snapshotter = live_context.LiveContextSnapshotter(workspace_root=ws)
     controller.live_engine = live_context.LiveConversationEngine(
         snapshotter=controller.live_snapshotter
     )

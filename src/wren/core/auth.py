@@ -47,7 +47,7 @@ WRITE_TOOLS = {
     "ren_work_cancel",
 }
 APPROVE_TOOLS = {"ren_work_resolve"}
-ADMIN_TOOLS = {"ren_work_policy"}
+ADMIN_TOOLS = {"ren_work_policy", "ren_trace_list"}
 KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS | APPROVE_TOOLS | ADMIN_TOOLS | {
     "ren_files",
     "ren_live_history",
@@ -149,23 +149,24 @@ def tool_allowed(agent: dict | None, tool: str, args: dict | None = None) -> boo
     if "read" in scopes:
         if tool in READ_TOOLS:
             return True
-        if tool == "ren_files":
-            return call_args.get("op") in READ_FILE_OPS
-        if tool == "ren_live_history":
-            return call_args.get("op", "get") == "get"
-        if tool == "ren_work_policy":
-            return call_args.get("get") is True
-        return False
+        if tool == "ren_files" and call_args.get("op") in READ_FILE_OPS:
+            return True
+        if tool == "ren_live_history" and call_args.get("op", "get") == "get":
+            return True
+        if tool == "ren_work_policy" and call_args.get("get") is True:
+            return True
     if "write" in scopes:
         if tool in WRITE_TOOLS:
             return True
-        if tool == "ren_files":
-            return call_args.get("op") == "write"
-        if tool == "ren_live_history":
-            return call_args.get("op") == "clear"
-        return False
-    if "approve" in scopes:
-        return tool in APPROVE_TOOLS
+        if tool == "ren_files" and call_args.get("op") == "write":
+            return True
+        if tool == "ren_live_history" and call_args.get("op") == "clear":
+            return True
+    if "approve" in scopes and tool in APPROVE_TOOLS:
+        return True
     if "admin" in scopes:
-        return tool in ADMIN_TOOLS and call_args.get("get") is False
+        if tool == "ren_work_policy" and call_args.get("get") is False:
+            return True
+        if tool in ADMIN_TOOLS and tool != "ren_work_policy":
+            return True
     return False
