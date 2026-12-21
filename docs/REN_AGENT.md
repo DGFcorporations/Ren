@@ -137,7 +137,7 @@ Ren will not drive arbitrary apps with gestures. Screen reading and paste use th
 
 ## Voice memory & delegation
 
-- *"Remember that Dana's email is dana@dgfcorp.com"* → stored durably (SQLite
+- *"Remember that Dana's email is dana@example.com"* → stored durably (SQLite
   FTS5 at `~/.config/wren/memory.db`), recalled automatically into talk-mode
   answers. Spelling rules — *"remember Deering is spelled D-E-E-R-I-N-G"* —
   also become permanent STT corrections.

@@ -31,8 +31,13 @@ from wren.files.ingest import FileIngestError
 # SHA-256 of the old built-in token. The token itself is not stored here.
 RETIRED_TOKEN_SHA256 = "1843dd013bce8d1d9f0c9810a03895f67f0e718e016d2cfc81a2d28f8fbe1437"
 
-# Optional workstation plasma orb artwork (procedural plasma renders cleanly if absent).
-WORKSTATION_ORB_JPG = Path("/home/chandler/Dev/repos/dgf-ops/workstation/static/ag-plasma-orb.jpg")
+def workstation_orb_texture_path() -> Path:
+    """Optional plasma orb artwork; procedural plasma renders cleanly if absent."""
+    override = os.environ.get("WREN_ORB_TEXTURE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "wren" / "assets" / "orb-texture.jpg"
 
 
 def is_loopback_client(client_host: str | None, request_host: str | None) -> bool:
@@ -1480,9 +1485,10 @@ def create_app(
 
     @app.get("/api/orb-texture")
     def get_orb_texture():
-        if WORKSTATION_ORB_JPG.is_file():
+        texture = workstation_orb_texture_path()
+        if texture.is_file():
             return Response(
-                content=WORKSTATION_ORB_JPG.read_bytes(),
+                content=texture.read_bytes(),
                 media_type="image/jpeg",
                 headers={"Cache-Control": "public, max-age=3600"},
             )

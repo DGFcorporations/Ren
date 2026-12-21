@@ -2,7 +2,7 @@ name: Python CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, pilot/voice-memory-browser]
   push:
     branches: ['**']
 
@@ -19,6 +19,10 @@ jobs:
           pip install --quiet --require-hashes -r requirements-g1.lock
           pip install --quiet --no-deps -e .
           pip install --quiet 'pytest>=8.0'
+      - name: Ruff
+        run: |
+          pip install --quiet 'ruff==0.17.4'
+          ruff check src tests
       - name: Pytest (non-browser)
         run: pytest -m "not browser" -q
 

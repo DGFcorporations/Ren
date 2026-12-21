@@ -26,16 +26,16 @@
 ## 2. Knowledge Boundaries (Encapsulation)
 
 - **Permitted Knowledge:** Authenticated principal metadata from `core/auth.py`; Ren's own data directory (`traces.jsonl`, daily Markdown audit, `secrets` store, `pairing` identity/device registry, `skill-proposals/`, `skills/`, `persona.json`, local schedules file); `AgentWorkLedger` / `ApprovalBridge` public methods; `MemoryStore` public methods.
-- **Forbidden Knowledge:** `/home/chandler/Dev/.env` and the OPS vault; the fleet shared skill store (`agents/shared/skills`); GPL-3.0 Lorca source code (clean-room architecture only); raw secret values or private pairing keys inside LLM prompts, traces, logs, audit files, or handoffs.
+- **Forbidden Knowledge:** shared workstation `.env` files and secret vaults; fleet-shared skill stores; GPL-3.0 Lorca source code (clean-room architecture only); raw secret values or private pairing keys inside LLM prompts, traces, logs, audit files, or handoffs.
 
 ## 3. Strict Prohibitions ("NEVER" Rules)
 
 > [!CAUTION]
-> - Ren must **NEVER** read `/home/chandler/Dev/.env` or the vault; Ren's secrets are owner-entered via the local Orb only.
+> - Ren must **NEVER** read a shared workstation `.env` or secret vault; Ren's secrets are owner-entered via the local Orb only.
 > - Ren must **NEVER** return, log, trace, audit, prompt, or hand off a secret value; only secret names and bound origins may be exposed.
 > - Ren must **NEVER** expose or export the workstation's pairing private key, nor issue a pairing challenge outside the trusted-local Orb cookie lane.
 > - Ren must **NEVER** accept an unsigned, replayed, expired, or revoked-generation device envelope, nor copy GPL-3.0 Lorca code (clean-room only).
-> - Ren must **NEVER** write into `agents/shared/skills` (fleet skill store); Ren skills live strictly in Ren's own data directory and activate only by owner approval.
+> - Ren must **NEVER** write into a shared fleet skill store; Ren skills live strictly in Ren's own data directory and activate only by owner approval.
 > - Ren must **NEVER** let the gateway or scheduler execute a mutation; they may only converse, read, create handoffs, or open approval cards resolved on the Orb.
 > - Ren must **NEVER** let persona text reach `agent` or `revise` mode, approval summaries, or any security decision.
 > - Ren must **NEVER** trust caller-supplied agent names for handoff creator or claimant identity.

@@ -23,8 +23,10 @@ def mock_target():
 def test_full_dictate_elevate_copy_paste_flow(mock_target):
     controller = WrenController(stt_provider="mock", model="auto")
     
-    # Target window is active (e.g. gedit)
-    with patch.object(controller.targets, "get_active_target", return_value=mock_target):
+    # Target window is active (e.g. gedit). Patch audio.start so the test never
+    # spawns a real parec capture / native VAD thread that outlives the test run.
+    with patch.object(controller.targets, "get_active_target", return_value=mock_target), \
+         patch.object(controller.audio, "start"):
         # 1. Start push-to-talk
         controller.start_listening()
         assert controller.state == WrenState.LISTENING

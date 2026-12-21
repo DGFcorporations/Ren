@@ -27,8 +27,8 @@ if [ -f "$APK_PATH" ]; then
     echo "Build successful: $APK_PATH"
     
     # Check for connected ADB devices
-    ADB_BIN="$(which adb || echo "/home/chandler/.local/bin/adb")"
-    if [ -x "$ADB_BIN" ]; then
+    ADB_BIN="$(command -v adb || true)"
+    if [ -n "$ADB_BIN" ] && [ -x "$ADB_BIN" ]; then
         DEVICES=$("$ADB_BIN" devices | grep -v "List" | grep "device$" || true)
         if [ -n "$DEVICES" ]; then
             echo "Installing APK to connected device..."
@@ -37,5 +37,7 @@ if [ -f "$APK_PATH" ]; then
         else
             echo "No active Android device connected via ADB. Connect device or run an emulator to install."
         fi
+    else
+        echo "adb not found on PATH; skipping device install."
     fi
 fi

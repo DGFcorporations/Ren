@@ -1,9 +1,18 @@
 """Hermetic TDD suite for Wave 3 controls in Ren."""
 
 from pathlib import Path
+
 import pytest
 
-from wren.wave3 import ApprovalReplayError, ApprovalStore, CostBudgetExceeded, EvalCase, TaskTelemetry, Trajectory, run_golden_suite
+from wren.wave3 import (
+    ApprovalReplayError,
+    ApprovalStore,
+    CostBudgetExceeded,
+    EvalCase,
+    TaskTelemetry,
+    Trajectory,
+    run_golden_suite,
+)
 from wren.wave3.budget import StepBudget, StepBudgetExceeded
 
 
@@ -29,7 +38,23 @@ def test_ren_step_budget_telemetry_approvals_and_evals(tmp_path: Path):
     with pytest.raises(ApprovalReplayError):
         store.claim_once(req["approval_id"], "ren_paste", {"target": "editor"})
 
-    cases = [EvalCase(case_id="ren-1", prompt="Paste text", expected_substrings=["OK"], required_tools=["clipboard"], max_steps=3, max_cost_usd=0.1, frozen=True)]
-    suite = run_golden_suite(cases, runner_fn=lambda c, t: Trajectory(output_text="OK", tools_called=["clipboard"], steps=1, cost_usd=0.01), trials=3)
+    cases = [
+        EvalCase(
+            case_id="ren-1",
+            prompt="Paste text",
+            expected_substrings=["OK"],
+            required_tools=["clipboard"],
+            max_steps=3,
+            max_cost_usd=0.1,
+            frozen=True,
+        )
+    ]
+    suite = run_golden_suite(
+        cases,
+        runner_fn=lambda c, t: Trajectory(
+            output_text="OK", tools_called=["clipboard"], steps=1, cost_usd=0.01
+        ),
+        trials=3,
+    )
     assert suite["all_frozen_passed"] is True
     assert suite["pass_power_k"] == 1.0

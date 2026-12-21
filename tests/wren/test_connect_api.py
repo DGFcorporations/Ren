@@ -154,7 +154,7 @@ def test_nonloopback_auth_protection(test_controller):
     # 3. Non-loopback read_file without token returns 401
     res_read_unauth = client.post(
         "/api/files/read",
-        json={"file_path": "/home/chandler/Dev/README.md"},
+        json={"file_path": "/tmp/ren-outside-workspace.md"},
         headers={"host": "203.0.113.10"},
     )
     assert res_read_unauth.status_code == 401

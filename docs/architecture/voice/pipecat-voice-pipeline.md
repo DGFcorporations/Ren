@@ -75,33 +75,33 @@ flowchart LR
 Any file NOT listed below is strictly OUT OF SCOPE during Phase 3 execution.
 
 ### Voice Pipeline Package (Dependencies First)
-#### [NEW] [__init__.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/__init__.py)
+#### [NEW] [__init__.py](../../../src/wren/voice/__init__.py)
 - **Responsibility:** Export public frame types, `VoicePipeline`, and processor interfaces.
-#### [NEW] [frames.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/frames.py)
+#### [NEW] [frames.py](../../../src/wren/voice/frames.py)
 - **Responsibility:** Immutable dataclasses for all Pipecat-style pipeline frames (`AudioFrame`, `WakeFrame`, `VADEventFrame`, `InterruptFrame`, `TranscriptFrame`, `TextChunkFrame`, `TTSAudioFrame`) and `FrameProcessor` base protocol.
-#### [NEW] [vad.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/vad.py)
+#### [NEW] [vad.py](../../../src/wren/voice/vad.py)
 - **Responsibility:** `SileroVADProcessor` wrapping `faster_whisper.vad.SileroVADModel` (512-sample framing, 256 ms pre-roll ring buffer, configurable speech/silence thresholds, and echo-gated barge-in threshold while speaking).
-#### [NEW] [wake.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/wake.py)
+#### [NEW] [wake.py](../../../src/wren/voice/wake.py)
 - **Responsibility:** `WakeWordProcessor` with pluggable `WakeWordBackend` (`openWakeWord` ONNX loader for `"Hey Ren"` + graceful unavailable fallback when model/package is absent).
-#### [NEW] [commands.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/commands.py)
+#### [NEW] [commands.py](../../../src/wren/voice/commands.py)
 - **Responsibility:** `FastCommandProcessor` matching safe instant phrases (`stop`, `mute`, `unmute`, `volume up/down/set`, `cancel`) with zero LLM calls and `pactl` volume control.
-#### [NEW] [streaming_tts.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/streaming_tts.py)
+#### [NEW] [streaming_tts.py](../../../src/wren/voice/streaming_tts.py)
 - **Responsibility:** `SentenceChunker` + `TTSStreamProcessor` synthesizing sentence-by-sentence through `NeuralTTSEngine` with strict `turn_id` cancellation on `InterruptFrame`.
-#### [NEW] [pipeline.py](file:///home/chandler/Dev/repos/Ren/src/wren/voice/pipeline.py)
+#### [NEW] [pipeline.py](../../../src/wren/voice/pipeline.py)
 - **Responsibility:** `VoicePipeline` coordinator connecting `AudioFrame` source -> `WakeWordProcessor` -> `SileroVADProcessor` -> `STT` -> `FastCommandProcessor` -> `LLMStream` -> `TTSStreamProcessor` with monotonic `turn_id` and barge-in handling.
 
 ### Existing Ren Integration (Additive, Preserving Existing Edits)
-#### [MODIFY] [capture.py](file:///home/chandler/Dev/repos/Ren/src/wren/audio/capture.py)
+#### [MODIFY] [capture.py](../../../src/wren/audio/capture.py)
 - **Boundary Change:** Add optional `on_pcm_frame: Callable[[bytes, float], None]` callback and 512-sample (1024-byte) framing mode while keeping existing `start()`/`stop()` push-to-talk behavior 100% backward-compatible.
-#### [MODIFY] [elevate.py](file:///home/chandler/Dev/repos/Ren/src/wren/llm/elevate.py)
+#### [MODIFY] [elevate.py](../../../src/wren/llm/elevate.py)
 - **Boundary Change:** Add additive `converse_stream(...) -> Iterator[str]` SSE streaming method (falling back to single-chunk `converse()` when streaming is unsupported or offline); preserve all existing uncommitted edits untouched.
-#### [MODIFY] [controller.py](file:///home/chandler/Dev/repos/Ren/src/wren/core/controller.py)
+#### [MODIFY] [controller.py](../../../src/wren/core/controller.py)
 - **Boundary Change:** Wire `VoicePipeline` into `WrenController` (`hands_free_enabled`, `wake_word`, `barge_in_enabled`, `speak_stream_async`, `interrupt_speech`), respecting `remote_session_active` and keeping all existing `start_listening`/`stop_listening`/`speak_async` APIs intact.
-#### [MODIFY] [orb_preview.py](file:///home/chandler/Dev/repos/Ren/src/wren/ui/orb_preview.py)
+#### [MODIFY] [orb_preview.py](../../../src/wren/ui/orb_preview.py)
 - **Boundary Change:** Extend `VoiceConfigRequest` and `/api/voice/config` (GET/POST) to expose/toggle `hands_free`, `wake_word_enabled`, `wake_word_status`, and `barge_in_enabled`.
 
 ### Hermetic Test Suite
-#### [NEW] [test_voice_pipeline.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_voice_pipeline.py)
+#### [NEW] [test_voice_pipeline.py](../../../tests/wren/test_voice_pipeline.py)
 - **Responsibility:** Hermetic unit and integration tests for all 5 slices (512-sample framing, Silero VAD auto-endpointing + pre-roll, `"Hey Ren"` wake-word + graceful degradation, sentence-streaming TTS + `turn_id` cancellation, voice barge-in + echo-gate, fast commands, and `remote_session_active` yield).
 
 ## 6. System Invariants (Must ALWAYS Be True)

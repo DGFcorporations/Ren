@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import time
-from typing import Any, Dict, Optional
 import uuid
+from pathlib import Path
+from typing import Any
 
 
 class ApprovalError(RuntimeError):
@@ -27,7 +27,7 @@ class ApprovalDigestMismatchError(ApprovalError):
     """Raised when action or payload digest does not match the approved record."""
 
 
-def canonical_digest(payload: Dict[str, Any]) -> str:
+def canonical_digest(payload: dict[str, Any]) -> str:
     """Compute deterministic SHA-256 digest of a JSON-serializable payload."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -46,7 +46,7 @@ class ApprovalStore:
         self._init_db()
 
     @classmethod
-    def _clamp_ttl(cls, ttl_seconds: Optional[int]) -> int:
+    def _clamp_ttl(cls, ttl_seconds: int | None) -> int:
         if ttl_seconds is None:
             return 1800
         return max(cls.MIN_TTL_SECONDS, min(cls.MAX_TTL_SECONDS, int(ttl_seconds)))
@@ -77,11 +77,11 @@ class ApprovalStore:
     def request_approval(
         self,
         action: str,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         actor: str,
-        ttl_seconds: Optional[int] = None,
-        now: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        ttl_seconds: int | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         ttl = self._clamp_ttl(ttl_seconds if ttl_seconds is not None else self.default_ttl_seconds)
         approval_id = uuid.uuid4().hex
@@ -107,7 +107,7 @@ class ApprovalStore:
             "status": "pending",
         }
 
-    def approve(self, approval_id: str, approver: str, now: Optional[float] = None) -> Dict[str, Any]:
+    def approve(self, approval_id: str, approver: str, now: float | None = None) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -121,22 +121,29 @@ class ApprovalStore:
                 raise ApprovalExpiredError(f"Approval {approval_id} expired before approval")
             if row["status"] != "pending":
                 conn.execute("ROLLBACK")
-                raise ApprovalError(f"Approval {approval_id} is in status '{row['status']}', expected 'pending'")
+                status = row["status"]
+                raise ApprovalError(
+                    f"Approval {approval_id} is in status '{status}', expected 'pending'"
+                )
             conn.execute(
                 "UPDATE approvals SET status = 'approved', approver = ? WHERE approval_id = ?",
                 (approver, approval_id),
             )
             conn.execute("COMMIT")
-            updated = dict(conn.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone())
+            updated = dict(
+                conn.execute(
+                    "SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)
+                ).fetchone()
+            )
         return updated
 
     def claim_once(
         self,
         approval_id: str,
         action: str,
-        payload: Dict[str, Any],
-        now: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        payload: dict[str, Any],
+        now: float | None = None,
+    ) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         digest = canonical_digest(payload)
         with self._connect() as conn:
@@ -165,5 +172,9 @@ class ApprovalStore:
                 (ts, approval_id),
             )
             conn.execute("COMMIT")
-            claimed = dict(conn.execute("SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone())
+            claimed = dict(
+                conn.execute(
+                    "SELECT * FROM approvals WHERE approval_id = ?", (approval_id,)
+                ).fetchone()
+            )
         return claimed

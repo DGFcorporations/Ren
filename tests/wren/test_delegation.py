@@ -108,10 +108,10 @@ def _tools_call(client, session_id, msg_id, name, arguments, headers=None):
 # ---------------- MemoryStore ----------------
 
 def test_facts_remember_recall_forget(store):
-    store.remember("dana email", "dana@dgfcorp.com", tags="contact")
+    store.remember("dana email", "dana@example.com", tags="contact")
     store.remember("deploy branch", "pilot/voice-memory-browser")
     hits = store.recall("dana")
-    assert hits and hits[0]["value"] == "dana@dgfcorp.com"
+    assert hits and hits[0]["value"] == "dana@example.com"
     assert store.recall("nonexistent gibberish") == []
     assert store.forget("dana email") is True
     assert store.recall("dana") == []
@@ -162,9 +162,9 @@ def test_handoff_no_requires_claimable_by_anyone(store):
 # ---------------- controller intents ----------------
 
 def test_voice_remember_and_spelling_glossary(controller):
-    reply = controller.remember("dana's email is dana@dgfcorp.com")
+    reply = controller.remember("dana's email is dana@example.com")
     assert "Remembered" in reply
-    assert controller.memory.recall("dana email")[0]["value"] == "dana@dgfcorp.com"
+    assert controller.memory.recall("dana email")[0]["value"] == "dana@example.com"
 
     reply = controller.remember("deering is spelled D-E-E-R-I-N-G")
     assert "Deering" in reply

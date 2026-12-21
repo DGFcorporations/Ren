@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List
+from typing import Any
 
 
 @dataclass
 class EvalCase:
     case_id: str
     prompt: str
-    expected_substrings: List[str] = field(default_factory=list)
-    required_tools: List[str] = field(default_factory=list)
-    forbidden_tools: List[str] = field(default_factory=list)
+    expected_substrings: list[str] = field(default_factory=list)
+    required_tools: list[str] = field(default_factory=list)
+    forbidden_tools: list[str] = field(default_factory=list)
     max_steps: int = 20
     max_cost_usd: float = 1.0
     frozen: bool = True
@@ -21,13 +22,13 @@ class EvalCase:
 @dataclass
 class Trajectory:
     output_text: str
-    tools_called: List[str] = field(default_factory=list)
+    tools_called: list[str] = field(default_factory=list)
     steps: int = 1
     cost_usd: float = 0.0
 
 
-def evaluate_trajectory(case: EvalCase, traj: Trajectory) -> Dict[str, Any]:
-    failures: List[str] = []
+def evaluate_trajectory(case: EvalCase, traj: Trajectory) -> dict[str, Any]:
+    failures: list[str] = []
     for sub in case.expected_substrings:
         if sub not in traj.output_text:
             failures.append(f"missing_substring:{sub}")
@@ -45,7 +46,7 @@ def evaluate_trajectory(case: EvalCase, traj: Trajectory) -> Dict[str, Any]:
     return {"case_id": case.case_id, "passed": len(failures) == 0, "failures": failures}
 
 
-def compute_pass_power_k(trial_results: List[bool], k: int = 3) -> float:
+def compute_pass_power_k(trial_results: list[bool], k: int = 3) -> float:
     if k < 1:
         raise ValueError("k must be >= 1")
     if not trial_results:
@@ -55,19 +56,19 @@ def compute_pass_power_k(trial_results: List[bool], k: int = 3) -> float:
 
 
 def run_golden_suite(
-    cases: List[EvalCase],
+    cases: list[EvalCase],
     runner_fn: Callable[[EvalCase, int], Trajectory],
     trials: int = 3,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     if trials < 1:
         raise ValueError("trials must be >= 1")
-    case_reports: List[Dict[str, Any]] = []
-    all_trial_bools: List[bool] = []
-    frozen_bools: List[bool] = []
+    case_reports: list[dict[str, Any]] = []
+    all_trial_bools: list[bool] = []
+    frozen_bools: list[bool] = []
 
     for case in cases:
-        trial_outcomes: List[bool] = []
-        trial_failures: List[List[str]] = []
+        trial_outcomes: list[bool] = []
+        trial_failures: list[list[str]] = []
         for t_idx in range(trials):
             traj = runner_fn(case, t_idx)
             res = evaluate_trajectory(case, traj)

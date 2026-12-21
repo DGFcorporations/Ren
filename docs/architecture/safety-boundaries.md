@@ -59,51 +59,51 @@
 
 ### Web boundary
 
-#### [MODIFY] [orb_preview.py](file:///home/chandler/Dev/repos/Ren/src/wren/ui/orb_preview.py)
+#### [MODIFY] [orb_preview.py](../../src/wren/ui/orb_preview.py)
 - Boundary Change: Reject mismatched browser Origin values before WebSocket acceptance.
 
 ### MCP authorization and approval execution
 
-#### [MODIFY] [auth.py](file:///home/chandler/Dev/repos/Ren/src/wren/core/auth.py)
+#### [MODIFY] [auth.py](../../src/wren/core/auth.py)
 - Boundary Change: Replace read-by-default tool denial logic with explicit read classification and operation-level checks.
 
-#### [MODIFY] [server.py](file:///home/chandler/Dev/repos/Ren/src/wren/mcp/server.py)
+#### [MODIFY] [server.py](../../src/wren/mcp/server.py)
 - Boundary Change: Pass expected tool/arguments/agent into approval continuation and expose valid recovered statuses in the action filter schema.
 
-#### [MODIFY] [agentwork.py](file:///home/chandler/Dev/repos/Ren/src/wren/agentwork.py)
+#### [MODIFY] [agentwork.py](../../src/wren/agentwork.py)
 - Boundary Change: Add valid interrupted state, atomic approved-to-executing claim, binding checks, and terminal replay protection.
 
 ### Workspace file policy
 
-#### [MODIFY] [workspace.py](file:///home/chandler/Dev/repos/Ren/src/wren/bridge/workspace.py)
+#### [MODIFY] [workspace.py](../../src/wren/bridge/workspace.py)
 - Boundary Change: Expose one reusable workspace path-policy function.
 
-#### [MODIFY] [live_context.py](file:///home/chandler/Dev/repos/Ren/src/wren/core/live_context.py)
+#### [MODIFY] [live_context.py](../../src/wren/core/live_context.py)
 - Boundary Change: Apply the shared workspace policy to explicit and discovered live-context files.
 
 ### Android paste integrity
 
-#### [MODIFY] [WrenAccessibilityService.kt](file:///home/chandler/Dev/repos/Ren/android/app/src/main/java/com/dgf/wren/service/WrenAccessibilityService.kt)
+#### [MODIFY] [WrenAccessibilityService.kt](../../android/app/src/main/java/com/dgf/wren/service/WrenAccessibilityService.kt)
 - Boundary Change: Fail closed when ACTION_SET_TEXT fails; remove ACTION_PASTE fallback.
 
 ### Tests and contract
 
-#### [MODIFY] [test_connect_api.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_connect_api.py)
+#### [MODIFY] [test_connect_api.py](../../tests/wren/test_connect_api.py)
 - Boundary Change: Add cross-origin rejection and same-origin compatibility tests.
 
-#### [MODIFY] [test_delegation.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_delegation.py)
+#### [MODIFY] [test_delegation.py](../../tests/wren/test_delegation.py)
 - Boundary Change: Verify every registered MCP tool and dual-mode operation is classified.
 
-#### [MODIFY] [test_agentwork.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_agentwork.py)
+#### [MODIFY] [test_agentwork.py](../../tests/wren/test_agentwork.py)
 - Boundary Change: Verify unapproved/mismatched denial, single replay execution, and valid recovery statuses.
 
-#### [MODIFY] [test_live_context.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_live_context.py)
+#### [MODIFY] [test_live_context.py](../../tests/wren/test_live_context.py)
 - Boundary Change: Verify explicit and discovered secret filenames are refused.
 
-#### [NEW] [test_android_paste_contract.py](file:///home/chandler/Dev/repos/Ren/tests/wren/test_android_paste_contract.py)
+#### [NEW] [test_android_paste_contract.py](../../tests/wren/test_android_paste_contract.py)
 - Responsibility: Guard the Android source contract that confirmed paste has no clipboard fallback.
 
-#### [NEW] [safety-boundaries.md](file:///home/chandler/Dev/repos/Ren/docs/architecture/safety-boundaries.md)
+#### [NEW] [safety-boundaries.md](../../docs/architecture/safety-boundaries.md)
 - Responsibility: Preserve the approved boundary contract and verification evidence.
 
 ## 6. System Invariants (Must ALWAYS Be True)

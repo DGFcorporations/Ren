@@ -77,4 +77,4 @@
 - **Automated:** `python -m pytest tests/test_screen_tree.py -xvs`; `python -m pytest tests/ -k 'screen or mcp' -x` (no regressions).
 - **Manual/live:** `agent-desktop status`; focus gnome-calculator → `curl -H "Authorization: Bearer $TOKEN" localhost:8765/api/screen/tree` shows elements; `ren_screen_read{deep:true}` via MCP returns `desktop_tree`; asking Ren "what's on my screen" cites real elements.
 - **Status:** UNDER_REVIEW
-- **Downstream Consumers:** orb UI, MCP callers (fleet seats incl. Ace), converse().
+- **Downstream Consumers:** orb UI, MCP callers, converse().

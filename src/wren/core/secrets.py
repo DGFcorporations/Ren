@@ -1,7 +1,7 @@
 """Clean-room sealed secret store for Ren (mode 0600, origin-bound, never echoed).
 
 Secrets live strictly inside Ren's own data directory (XDG_CONFIG_HOME/wren/secrets.json).
-This module NEVER reads /home/chandler/Dev/.env or the OPS vault.
+This module never reads a shared fleet .env file or secret vault.
 """
 
 from __future__ import annotations

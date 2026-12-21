@@ -1,8 +1,7 @@
 """Neural Text-to-Speech engine: Qwen primary -> Deepgram Aura fallback -> VoiceStudio -> espeak-ng.
 
-Honors FILE LAW §9: zero audio files are ever written to local disk or /tmp.
-Synthesized audio stays in RAM; archival goes exclusively to Google Drive when mounted
-(Workstation Bridge :8787 already archives its own outputs to Drive).
+Synthesized audio stays in RAM; no local audio files are written. Optional archival
+goes only to WREN_TTS_ARCHIVE_DIR when the user configures a mounted directory.
 """
 from __future__ import annotations
 
@@ -20,8 +19,9 @@ import httpx
 
 DASHSCOPE_MMGEN_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 DEEPGRAM_SPEAK_URL = "https://api.deepgram.com/v1/speak?model=aura-orion-en"
-DRIVE_MOUNT = Path("/home/chandler/Dev/g/My Drive")
-DRIVE_VOICE_DIR = DRIVE_MOUNT / "Voice_Clones" / "Ren_Voices"
+def _archive_mount() -> Path | None:
+    raw = os.environ.get("WREN_TTS_ARCHIVE_DIR", "").strip()
+    return Path(raw).expanduser() if raw else None
 
 
 @dataclass
@@ -44,13 +44,18 @@ def clean_spoken_text(text: str) -> str:
 
 
 def _archive_to_drive_async(audio_bytes: bytes, provider: str) -> None:
-    """Archive directly-synthesized audio to Google Drive when mounted (never local disk)."""
+    """Optionally archive synthesized audio to the user-configured archive directory."""
+    mount = _archive_mount()
+    if mount is None:
+        return
+
     def _worker() -> None:
         try:
-            if DRIVE_MOUNT.is_dir():
-                DRIVE_VOICE_DIR.mkdir(parents=True, exist_ok=True)
+            if mount.is_dir():
+                voice_dir = mount / "Voice_Clones" / "Ren_Voices"
+                voice_dir.mkdir(parents=True, exist_ok=True)
                 ext = "wav" if audio_bytes.startswith(b"RIFF") else "mp3"
-                dest = DRIVE_VOICE_DIR / f"ren-{provider}-{int(time.time() * 1000)}.{ext}"
+                dest = voice_dir / f"ren-{provider}-{int(time.time() * 1000)}.{ext}"
                 dest.write_bytes(audio_bytes)
         except Exception:
             pass

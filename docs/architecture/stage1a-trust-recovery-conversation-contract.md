@@ -4,7 +4,7 @@ ArtifactMetadata: { RequestFeedback: true, UserFacing: true }
 
 - Status: UNDER_REVIEW
 - Date: 2026-11-29
-- Parent design: [RIN Operational Readiness Design](file:///home/chandler/Dev/repos/Ren/docs/architecture/rin-operational-readiness-design.md)
+- Parent design: [RIN Operational Readiness Design](../../docs/architecture/rin-operational-readiness-design.md)
 - Stage: 1A only
 - Authorization boundary: no implementation, commit, or push until this contract is explicitly approved.
 
@@ -366,7 +366,7 @@ Each slice follows test-first Red → Green → Refactor. Record the exact faili
 
 ### Automated verification commands
 
-Run from `/home/chandler/Dev/repos/Ren`. The mandatory Python suite uses the established network-isolated Bubblewrap sandbox with loopback, Xvfb, non-root Chromium, read-only source and private writable temporary state; do not replace it with bare `python -m pytest` for Chromium/UI modules:
+Run from `<repo>`. The mandatory Python suite uses the established network-isolated Bubblewrap sandbox with loopback, Xvfb, non-root Chromium, read-only source and private writable temporary state; do not replace it with bare `python -m pytest` for Chromium/UI modules:
 
 ```bash
 unshare -Urn -- /bin/bash -s <<'OUTER'
@@ -376,8 +376,8 @@ exec bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup-try \
   --die-with-parent --new-session --clearenv \
   --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
   --ro-bind /bin /bin --ro-bind /etc /etc \
-  --ro-bind /home/chandler/Dev/repos/Ren /work \
-  --ro-bind /home/chandler/.cache/ms-playwright /browsers \
+  --ro-bind <repo> /work \
+  --ro-bind $HOME/.cache/ms-playwright /browsers \
   --tmpfs /tmp --proc /proc --dev /dev --chdir /work \
   --setenv PATH /usr/bin:/bin \
   --setenv HOME /tmp --setenv TMPDIR /tmp --setenv XDG_CONFIG_HOME /tmp/config \
@@ -447,6 +447,6 @@ OUTER
 ### Verification record 2026-12-14
 
 - **Sandboxed suite:** network-isolated `unshare -Urn` + Bubblewrap, Xvfb `:99`, read-only `/work`, private `/tmp`, running from the repository root, exit `0`: `31 passed` (identity/runtime-lock/conversation), `122 passed` (auth-token/agentwork/delegation/buffer), `105 passed` (mcp-http/orb-ui/connect/file-ingest/remote-yield/live-context/ren-agent/cli-hotkey), `331 passed` (full `tests/wren`), `ruff --no-cache` clean for every file in §5.
-- **Sandbox deviation:** the §8 command binds `/home/chandler/.cache/ms-playwright`, which does not exist on this host, so `bwrap` aborts before the first test. The run binds it only when present and sets `XDG_RUNTIME_DIR`; Chromium comes from `/usr`, and `--chdir /tmp` keeps the read-only checkout clean. `ruff` needs `--no-cache` because `/work` is read-only.
+- **Sandbox deviation:** the §8 command binds `$HOME/.cache/ms-playwright`, which does not exist on this host, so `bwrap` aborts before the first test. The run binds it only when present and sets `XDG_RUNTIME_DIR`; Chromium comes from `/usr`, and `--chdir /tmp` keeps the read-only checkout clean. `ruff` needs `--no-cache` because `/work` is read-only.
 - **Blast-radius audit:** uncommitted changes also touch `src/wren/llm/elevate.py`, `src/wren/stt/engine.py` and `src/wren/tts/engine.py` (plus `tests/wren/test_elevate.py`, `tests/wren/test_tts_stt_cloud.py`), none of which appear in §5. They are converse-model default, STT timeout and Qwen TTS payload changes with no Stage 1A dependency, and must be split out of any Stage 1A commit or admitted by an explicit amendment.
 - **Still open:** the §8 manual/live checks (two-process lock exclusion, Orb conversation during a controlled remote browser workflow, local human-confirmation path, restart matrix) and the independent PASS plus owner approval above. Status stays `UNDER_REVIEW`; the verification record is evidence, not approval.
