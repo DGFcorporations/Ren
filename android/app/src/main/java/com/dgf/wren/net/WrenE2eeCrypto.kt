@@ -65,6 +65,11 @@ class WrenE2eeCrypto(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Remove the stored device id so the next pairing attempt gets a new one. */
+    fun resetDeviceId() {
+        prefs.edit().remove(PREF_DEVICE_ID).commit()
+    }
+
     private fun ensureKeyPair(): KeyPair {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }

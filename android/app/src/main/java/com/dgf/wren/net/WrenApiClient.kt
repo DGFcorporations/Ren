@@ -166,19 +166,32 @@ class WrenApiClient(
             val realDeviceId = obj.optString("device_id", deviceId)
             val wsPublic = obj.optString("workstation_public_key")
             val generation = obj.optInt("key_generation", 0)
-            if (wsPublic.isBlank() || generation <= 0) {
-                throw SecurityException("Workstation pairing response is incomplete")
+            try {
+                if (wsPublic.isBlank() || generation <= 0) {
+                    throw SecurityException("Workstation pairing response is incomplete")
+                }
+                if (realDeviceId != deviceId) {
+                    throw SecurityException("Workstation pairing response changed the device id")
+                }
+                if (obj.optString("client_nonce") != clientNonce) {
+                    throw SecurityException("Workstation pairing response nonce mismatch")
+                }
+                crypto.verifyWorkstationConfirmation(
+                    normalizedCode,
+                    realDeviceId,
+                    devicePublicKey,
+                    wsPublic,
+                    generation,
+                    clientNonce,
+                    obj.optString("workstation_signature"),
+                    obj.optString("key_confirmation")
+                )
+            } catch (e: Exception) {
+                // The workstation may already have stored this device id. Reset
+                // the local id so a fresh pairing code can be retried.
+                if (!isPaired()) crypto.resetDeviceId()
+                throw e
             }
-            crypto.verifyWorkstationConfirmation(
-                normalizedCode,
-                realDeviceId,
-                devicePublicKey,
-                wsPublic,
-                generation,
-                clientNonce,
-                obj.optString("workstation_signature"),
-                obj.optString("key_confirmation")
-            )
             Result.success(obj)
         } catch (e: Exception) {
             Result.failure(e)
