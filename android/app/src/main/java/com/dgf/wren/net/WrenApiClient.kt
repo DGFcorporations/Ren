@@ -39,6 +39,12 @@ class WrenApiClient(
         }
     }
 
+    private var pairedDeviceId: String = ""
+    private var pairedWorkstationPublicKey: String = ""
+    private var pairedKeyGeneration: Int = 0
+    private var pairedCounter: Int = 0
+    private var e2eeCrypto: WrenE2eeCrypto? = null
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -66,6 +72,35 @@ class WrenApiClient(
 
     fun getAuthToken(): String = authToken
 
+    fun setCrypto(crypto: WrenE2eeCrypto?) {
+        e2eeCrypto = crypto
+    }
+
+    fun setPairingState(deviceId: String, workstationPublicKey: String, keyGeneration: Int, counter: Int) {
+        pairedDeviceId = deviceId.trim()
+        pairedWorkstationPublicKey = workstationPublicKey.trim()
+        pairedKeyGeneration = keyGeneration
+        pairedCounter = counter
+    }
+
+    fun clearPairingState() {
+        pairedDeviceId = ""
+        pairedWorkstationPublicKey = ""
+        pairedKeyGeneration = 0
+        pairedCounter = 0
+    }
+
+    fun isPaired(): Boolean =
+        pairedDeviceId.isNotBlank() && pairedWorkstationPublicKey.isNotBlank() && pairedKeyGeneration > 0
+
+    fun getPairedDeviceId(): String = pairedDeviceId
+
+    fun getPairedWorkstationPublicKey(): String = pairedWorkstationPublicKey
+
+    fun getPairedKeyGeneration(): Int = pairedKeyGeneration
+
+    fun getPairedCounter(): Int = pairedCounter
+
     private fun execute(req: Request): String {
         client.newCall(req).execute().use { resp ->
             val body = resp.body?.string() ?: ""
@@ -86,9 +121,100 @@ class WrenApiClient(
     }
 
     suspend fun getStatus(): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val crypto = e2eeCrypto
+        if (isPaired() && crypto != null) {
+            return@withContext sendEncryptedOp("status", JSONObject(), crypto)
+        }
         try {
             val req = Request.Builder().url("$baseUrl/api/status").get().build()
             Result.success(JSONObject(execute(req)))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completePairing(
+        code: String,
+        deviceId: String,
+        devicePublicKey: String,
+        deviceName: String,
+        signatureB64: String,
+        crypto: WrenE2eeCrypto
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            val normalizedCode = code.trim().uppercase()
+            val nonceBytes = ByteArray(16)
+            java.security.SecureRandom().nextBytes(nonceBytes)
+            val clientNonce = java.util.Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(nonceBytes)
+            val proof = crypto.codeProof(normalizedCode, deviceId, devicePublicKey, clientNonce)
+            val payload = JSONObject()
+                .put("code_proof", proof)
+                .put("client_nonce", clientNonce)
+                .put("device_id", deviceId)
+                .put("device_public_key", devicePublicKey)
+                .put("signature", signatureB64)
+                .put("device_name", deviceName)
+                .put("client_time", System.currentTimeMillis() / 1000.0)
+                .toString()
+            val req = Request.Builder()
+                .url("$baseUrl/api/pair/complete")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+            val obj = JSONObject(execute(req))
+            val realDeviceId = obj.optString("device_id", deviceId)
+            val wsPublic = obj.optString("workstation_public_key")
+            val generation = obj.optInt("key_generation", 0)
+            if (wsPublic.isBlank() || generation <= 0) {
+                throw SecurityException("Workstation pairing response is incomplete")
+            }
+            crypto.verifyWorkstationConfirmation(
+                normalizedCode,
+                realDeviceId,
+                devicePublicKey,
+                wsPublic,
+                generation,
+                clientNonce,
+                obj.optString("workstation_signature"),
+                obj.optString("key_confirmation")
+            )
+            Result.success(obj)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Send one E2EE-sealed operation and return the decrypted response result. */
+    suspend fun sendEncryptedOp(
+        op: String,
+        args: JSONObject,
+        crypto: WrenE2eeCrypto
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            if (!isPaired()) throw IllegalStateException("Device is not paired")
+            pairedCounter += 1
+            val counter = pairedCounter
+            val envelope = crypto.sealEnvelope(
+                pairedWorkstationPublicKey,
+                pairedDeviceId,
+                pairedKeyGeneration,
+                counter,
+                JSONObject().put("op", op).put("args", args)
+            )
+            val req = Request.Builder()
+                .url("$baseUrl/api/pair/envelope")
+                .post(envelope.toString().toRequestBody(jsonMedia))
+                .build()
+            val responseEnvelope = JSONObject(execute(req))
+            val opened = crypto.openEnvelope(
+                pairedWorkstationPublicKey,
+                pairedDeviceId,
+                pairedKeyGeneration,
+                counter,
+                responseEnvelope
+            )
+            Result.success(opened.optJSONObject("result") ?: opened)
         } catch (e: Exception) {
             Result.failure(e)
         }

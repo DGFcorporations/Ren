@@ -4,7 +4,7 @@
 
 Ren runs as one local process on your computer. The Android app is a companion. Other agents connect over MCP (stdio or streamable HTTP). There is no cloud account, no hosted backend, and no telemetry sent to a third party.
 
-> **Status: beta.** The Python workstation service, MCP bridge, owned-browser workflow, and sealed secrets are implemented and covered by tests. Live model and speech providers depend on what you run locally or configure explicitly; they are not bundled. See [Tests and limitations](#tests-and-limitations).
+> **Status: beta.** The Python workstation service, MCP bridge, owned-browser workflow, sealed secrets, and E2EE device pairing are implemented and covered by tests. Live model and speech providers depend on what you run locally or configure explicitly; they are not bundled. See [Tests and limitations](#tests-and-limitations).
 
 ## What Ren does
 
@@ -14,6 +14,7 @@ Ren runs as one local process on your computer. The Android app is a companion. 
 - **MCP bridge:** other agents call Ren's tools over stdio (`ren-mcp`) or `/mcp` HTTP with scoped bearer tokens.
 - **Owned browser:** Ren launches its own Chromium. It does not attach to your signed-in daily browser.
 - **Sealed secrets:** origin-bound secrets entered only through the local Orb, resolved only at type-time inside the owned browser, and never echoed in responses, logs, traces, or audit files.
+- **E2EE phone pairing:** pair the Android companion with a single-use 12-character code. The phone never sends the code and verifies the workstation's signed, code-bound key confirmation before trusting the workstation key. Envelopes use P-256 ECDH, HKDF-SHA256, AES-256-GCM, and monotonic counters.
 - **Daily redacted audit:** append-only Markdown audit log for handoffs and governance events.
 
 ## Quick start (desktop)
@@ -48,11 +49,24 @@ Useful environment variables:
 | `WREN_TTS_ARCHIVE_DIR` | Optional directory for audio archival; disabled when unset. |
 | `WREN_INGEST_LOCAL_ROOTS`, `WREN_INGEST_CLOUD_ROOTS` | `os.pathsep`-separated roots for file search/attach. Default: `~/Dev` and `~/g/My Drive` when present. |
 
+## Phone companion and E2EE pairing
+
+Build the debug APK with `scripts/build_android.sh` or the GitHub Actions workflow **Ren Android APK** (`.github/workflows/android-apk.yml`). Install it on Android 8.0+ (API 26+).
+
+1. On the workstation, open the local Orb and request a pairing code (trusted-local Orb cookie lane: `POST /api/pair/challenge`; the 12-character code expires after 120 seconds and works once).
+2. On the phone, enter the workstation URL and the 12-character code, then tap **Pair this phone**.
+3. The phone sends a code-derived HMAC proof (not the raw code), a fresh nonce, and an ECDSA signature that proves possession of its P-256 key. The workstation returns its identity public key, the device key generation, an ECDSA signature over the pairing confirmation transcript, and a key confirmation MAC bound to the pairing code. The phone verifies both the signature and the code-bound MAC before it stores the workstation key or treats pairing as complete.
+4. Paired calls are sent to `POST /api/pair/envelope` as AES-256-GCM envelopes with a per-device monotonic counter. Replays, tampered envelopes, expired/used codes, and revoked generations fail closed with HTTP 401/403.
+5. Paired devices get a deterministic principal with `read` and `write` scopes (read, converse, dictate preview, screen context, handoffs). They never get `admin` or `approve`, and consequential actions still use the existing approval gates.
+6. Revoke a device from the local Orb (`POST /api/pair/revoke`). Revocation immediately bumps its key generation, so a stolen phone can no longer decrypt or submit envelopes.
+
+A plain bearer token still works for clients that do not pair. Do not expose port 8765 to the public internet.
+
 ## Safety boundaries
 
 - **Local by default:** the server is for one owner on your computer. The local Orb cookie is not multi-user authentication.
 - **Approval before side effects:** paste, browser clicks/typing, and workspace writes need explicit confirmation and are bound to the reviewed target and content.
-- **Loopback trust only:** non-loopback requests need a bearer token. Proxy headers (`x-forwarded-for`, `cf-connecting-ip`, and friends) remove loopback trust on purpose.
+- **Loopback trust only:** non-loopback requests need a bearer token or a paired device envelope. Proxy headers (`x-forwarded-for`, `cf-connecting-ip`, and friends) remove loopback trust on purpose.
 - **Cross-origin protection:** browser WebSockets and local mutations require an exact matching Origin.
 - **Read-scoped tokens cannot mutate:** unknown MCP tools deny by default; every registered tool is classified by scope and operation.
 - **Secrets stay sealed:** secrets live only in `~/.config/wren/secrets.json` with mode `0600`, are bound to one origin, and never appear in API responses, prompts, traces, or audit logs.
@@ -90,13 +104,13 @@ pytest -q -m "not browser and not monitor"   # core suite, no Chromium/Streamlit
 pytest -q                                     # full suite with browser + monitor deps
 ```
 
-The core suite runs in about 25 seconds and covers identity, scopes, approvals, handoff ownership, traces, sealed secrets, the voice pipeline, and the HTTP/orb surface. Browser and monitor tests need Chromium and the optional monitor dependencies (`requirements-monitor.lock`).
+The core suite runs in about 25 seconds and covers identity, scopes, approvals, handoff ownership, traces, sealed secrets, device pairing, the voice pipeline, and the HTTP/orb surface. Browser and monitor tests need Chromium and the optional monitor dependencies (`requirements-monitor.lock`).
 
 Known limits:
 
 - Live speech and LLM providers are optional and depend on local services or credentials you configure. Without them, Ren answers with a local fallback and still previews dictation.
 - The native GTK/WebKit orb requires a desktop session and was not verified in a headless run.
-- The Android APK is built in GitHub Actions.
+- The Android debug APK builds locally with the Android SDK (API 34) and Gradle, and in CI via GitHub Actions.
 - The `workbench_pilot` G1 workflow is a deterministic fixture demo, not a general live-agent implementation.
 
 For historical G1 evidence and contracts, see [G1 pilot reference](docs/G1_PILOT.md), [G1 contract](docs/G1_CONTRACT.md), and [G1 verification](docs/G1_VERIFICATION.md).

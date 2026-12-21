@@ -1306,6 +1306,10 @@ def create_app(
         controller=controller, snapshotter=controller.live_snapshotter
     )
 
+    from wren.core.pairing import PairingError, PairingManager
+
+    pairing = PairingManager()
+
     active_auth_token, _replaced = resolve_auth_token(auth_token, persist=False)
     local_capability = secrets.token_urlsafe(32)
     local_principal_id = hashlib.sha256(
@@ -1374,8 +1378,16 @@ def create_app(
                 and request.method == "GET"
                 and path in {"/", "/api/orb-texture"}
             )
+            pair_public = path in {"/api/pair/complete", "/api/pair/envelope"}
             token = extract_token_from_request(request)
-            if token:
+            if pair_public:
+                if request.method != "POST":
+                    response = JSONResponse(
+                        status_code=405, content={"detail": "Method not allowed"}
+                    )
+                    return response
+                agent = None
+            elif token:
                 from wren.core.auth import resolve_agent
 
                 try:
@@ -1457,12 +1469,13 @@ def create_app(
         finally:
             if not skip_trace:
                 status_code = response.status_code if response is not None else 500
+                trace_agent = agent or getattr(request.state, "agent", None) or {}
                 telemetry.record_span(
                     "http.request",
                     {
                         "route": path,
                         "method": request.method,
-                        "principal_id": (agent or {}).get("principal_id") or "anonymous",
+                        "principal_id": trace_agent.get("principal_id") or "anonymous",
                         "http.status_code": status_code,
                     },
                     status="ok" if status_code < 400 and err_name is None else "error",
@@ -1536,6 +1549,225 @@ def create_app(
             "installation_id": agent.get("installation_id"),
             "local_operator": bool(agent.get("local_operator")),
         }
+
+    class PairCompleteRequest(BaseModel):
+        code_proof: str
+        client_nonce: str
+        device_id: str
+        device_public_key: str
+        signature: str
+        device_name: str = ""
+        client_time: float | None = None
+
+    class PairRevokeRequest(BaseModel):
+        device_id: str
+
+    def _require_local_orb(request: Request) -> dict:
+        agent = getattr(request.state, "agent", None) or {}
+        if not agent.get("local_operator") or not is_exact_loopback_request(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Pairing management requires the trusted-local Orb",
+            )
+        return agent
+
+    def _run_paired_op(op: str, args: dict, agent: dict) -> dict:
+        if op == "whoami":
+            return {
+                "principal_id": agent.get("principal_id"),
+                "name": agent.get("name"),
+                "scopes": list(agent.get("scopes") or []),
+                "installation_id": agent.get("installation_id"),
+                "paired_device": True,
+            }
+        if op == "status":
+            return controller.status_dict(mcp_transport is not None)
+        if op == "converse":
+            text = str(args.get("text") or "")[:8000]
+            if not text.strip():
+                raise HTTPException(status_code=400, detail="text is required")
+            reply = controller.converse(text, source="paired-device")
+            return {"type": "assistant_message", "text": reply, "requires_confirm": True}
+        if op == "dictate":
+            text = str(args.get("text") or "")[:20000]
+            draft = controller.accept_dictation(text, source="paired-device")
+            return {
+                "type": "paste_preview",
+                "requires_confirm": True,
+                "raw": text,
+                "draft": {"id": draft.id, "text": draft.text, "revision": draft.revision},
+            }
+        if op == "screen_context":
+            return controller.note_phone_screen(
+                str(args.get("package") or ""), str(args.get("text") or "")
+            )
+        if op == "handoff_list":
+            return {
+                "handoffs": controller.memory.list_handoffs(
+                    args.get("status"), principal=agent
+                )
+            }
+        if op == "handoff_create":
+            from wren.core.audit_md import append_audit_entry
+
+            created = controller.memory.create_handoff(
+                str(args.get("task") or ""),
+                args.get("requires"),
+                created_by=agent.get("name", "device"),
+                creator_principal=agent.get("principal_id"),
+            )
+            append_audit_entry(
+                "handoff.create",
+                principal_id=created.get("creator_principal") or agent.get("principal_id") or "anonymous",
+                actor_name=agent.get("name", "device"),
+                summary=f"id={created.get('id')} task={args.get('task', '')}",
+            )
+            return created
+        if op == "handoff_claim":
+            from wren.core.audit_md import append_audit_entry
+            from wren.mcp.server import _trusted_capabilities
+
+            caps = _trusted_capabilities(agent, controller.memory)
+            claimed = controller.memory.claim_handoff(
+                agent.get("name", "device"), caps, claimant_principal=agent.get("principal_id")
+            )
+            if claimed:
+                append_audit_entry(
+                    "handoff.claim",
+                    principal_id=(
+                        claimed.get("claimant_principal")
+                        or agent.get("principal_id")
+                        or "anonymous"
+                    ),
+                    actor_name=agent.get("name", "device"),
+                    summary=f"id={claimed.get('id')} task={claimed.get('task', '')}",
+                )
+            return claimed or {"status": "no_open_handoffs"}
+        if op == "handoff_complete":
+            from wren.core.audit_md import append_audit_entry
+
+            hid = int(args.get("id") or 0)
+            result_text = str(args.get("result") or "")
+            ok = bool(args.get("ok", True))
+            done = controller.memory.complete_handoff(
+                hid, result_text, ok, claimant_principal=agent.get("principal_id")
+            )
+            append_audit_entry(
+                "handoff.complete",
+                principal_id=agent.get("principal_id") or "anonymous",
+                actor_name=agent.get("name", "device"),
+                summary=f"id={hid} status={done.get('status')}",
+            )
+            return done
+        raise HTTPException(
+            status_code=403,
+            detail=f"Operation '{op}' is not allowed for paired devices",
+        )
+
+    @app.post("/api/pair/challenge")
+    def pair_challenge(request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        agent = _require_local_orb(request)
+        try:
+            out = pairing.create_challenge()
+        except PairingError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        append_audit_entry(
+            "pairing.challenge",
+            principal_id=agent.get("principal_id") or "local:orb",
+            actor_name=agent.get("name") or "local",
+            summary=f"pairing_id={out['pairing_id']} expires_at={out['expires_at']}",
+        )
+        return out
+
+    @app.get("/api/pair/devices")
+    def pair_devices(request: Request):
+        _require_local_orb(request)
+        return {"devices": pairing.list_devices()}
+
+    @app.post("/api/pair/revoke")
+    def pair_revoke(req: PairRevokeRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        agent = _require_local_orb(request)
+        try:
+            out = pairing.revoke_device(req.device_id)
+        except PairingError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        append_audit_entry(
+            "pairing.revoke",
+            principal_id=agent.get("principal_id") or "local:orb",
+            actor_name=agent.get("name") or "local",
+            summary=f"device_id={out['device_id']} generation={out['key_generation']}",
+        )
+        return out
+
+    @app.post("/api/pair/complete")
+    def pair_complete(req: PairCompleteRequest, request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        try:
+            out = pairing.complete_pairing(
+                code_proof=req.code_proof,
+                client_nonce=req.client_nonce,
+                device_id=req.device_id,
+                device_public_key=req.device_public_key,
+                signature=req.signature,
+                device_name=req.device_name,
+                client_time=req.client_time,
+            )
+        except PairingError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        append_audit_entry(
+            "pairing.complete",
+            principal_id=out["principal_id"],
+            actor_name=f"device:{out['device_id']}",
+            summary=f"device_id={out['device_id']} generation={out['key_generation']}",
+        )
+        return out
+
+    @app.post("/api/pair/envelope")
+    async def pair_envelope(request: Request):
+        from wren.core.audit_md import append_audit_entry
+
+        try:
+            envelope = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="malformed envelope") from exc
+        try:
+            payload, device = pairing.open_from_device(envelope)
+        except PairingError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        agent = pairing.device_agent(device)
+        request.state.agent = agent
+        op = str(payload.get("op") or "")
+        args = payload.get("args") or {}
+        if not isinstance(args, dict):
+            raise HTTPException(status_code=400, detail="args must be an object")
+        try:
+            result = _run_paired_op(op, args, agent)
+        except HTTPException:
+            raise
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        try:
+            sealed = pairing.seal_for_device(
+                device["device_id"],
+                {"ok": True, "op": op, "result": result},
+                counter=int(envelope["counter"]),
+            )
+        except PairingError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+        append_audit_entry(
+            "pairing.envelope",
+            principal_id=agent["principal_id"],
+            actor_name=agent["name"],
+            summary=f"op={op} device={device['device_id']}",
+        )
+        return sealed
 
     @app.get("/api/traces")
     def get_traces(request: Request, limit: int = 50):

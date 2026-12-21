@@ -14,6 +14,33 @@ from wren.core.identity import (
 
 TOKEN_SCHEMA_VERSION = 1
 VALID_SCOPES = {"read", "write", "research", "approve", "admin", "*"}
+PAIRED_DEVICE_SCOPES = ("read", "write")
+
+
+def derive_device_principal_id(key: bytes, device_id: str) -> str:
+    """Deterministic principal binding for an E2EE-paired device (S4)."""
+    return derive_principal_id(key, f"device:{device_id}")
+
+
+def paired_device_agent(device: dict, key: bytes) -> dict:
+    """Map a verified paired device to a scoped principal.
+
+    Paired devices may read, converse, and work the handoff queue. They do not
+    receive admin/approve scopes; consequential mutations still require the
+    existing confirmation/approval gates.
+    """
+    device_id = str(device.get("device_id") or "").strip()
+    if not device_id:
+        raise ValueError("paired device record requires device_id")
+    name = str(device.get("device_name") or f"device-{device_id[:8]}").strip().lower()
+    return {
+        "principal_id": derive_device_principal_id(key, device_id),
+        "name": name or f"device-{device_id[:8]}",
+        "scopes": list(PAIRED_DEVICE_SCOPES),
+        "installation_id": derive_installation_id(key),
+        "paired_device": True,
+        "device_id": device_id,
+    }
 
 READ_TOOLS = {
     "ren_status",

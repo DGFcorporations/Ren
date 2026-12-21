@@ -17,6 +17,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.dgf.wren.net.WrenApiClient
+import com.dgf.wren.net.WrenE2eeCrypto
 import com.dgf.wren.service.FloatingOrbService
 import com.dgf.wren.service.WrenAccessibilityService
 import kotlinx.coroutines.launch
@@ -29,8 +30,14 @@ class MainActivity : AppCompatActivity() {
     private val PREF_HOST = "host_url"
     private val PREF_TOKEN = "auth_token"
     private val PREF_MODE = "active_mode"
+    private val PREF_PAIRED = "paired"
+    private val PREF_DEVICE_ID = "paired_device_id"
+    private val PREF_WS_PUBLIC = "paired_workstation_public_key"
+    private val PREF_KEY_GEN = "paired_key_generation"
+    private val PREF_COUNTER = "paired_counter"
 
     private lateinit var apiClient: WrenApiClient
+    private lateinit var e2ee: WrenE2eeCrypto
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,8 +49,23 @@ class MainActivity : AppCompatActivity() {
 
         apiClient = WrenApiClient(savedHost, savedToken)
 
+        e2ee = WrenE2eeCrypto(this)
+        apiClient.setCrypto(e2ee)
+        if (prefs.getBoolean(PREF_PAIRED, false)) {
+            apiClient.setPairingState(
+                WrenE2eeCrypto.deviceId(this),
+                prefs.getString(PREF_WS_PUBLIC, "") ?: "",
+                prefs.getInt(PREF_KEY_GEN, 0),
+                prefs.getInt(PREF_COUNTER, 0)
+            )
+        }
+
         val editHost = findViewById<EditText>(R.id.edit_host)
         val editToken = findViewById<EditText>(R.id.edit_token)
+        val editPairCode = findViewById<EditText>(R.id.edit_pair_code)
+        val btnPairDevice = findViewById<Button>(R.id.btn_pair_device)
+        val btnUnpair = findViewById<Button>(R.id.btn_unpair)
+        val pairStatusText = findViewById<TextView>(R.id.pair_status_text)
         editHost.setText(savedHost)
         editToken.setText(savedToken)
 
@@ -89,6 +111,84 @@ class MainActivity : AppCompatActivity() {
         btnModeElevate.setOnClickListener { handleSetMode("elevate") }
         btnModeAgent.setOnClickListener { handleSetMode("agent") }
         btnModeBrainstorm.setOnClickListener { handleSetMode("brainstorm") }
+
+        btnPairDevice.setOnClickListener {
+            val host = editHost.text.toString().trim()
+            val code = editPairCode.text.toString().trim().uppercase()
+            if (host.isEmpty()) {
+                Toast.makeText(this, "Enter the workstation address first", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            if (code.length != 12) {
+                Toast.makeText(this, "Enter the 12-character pairing code from the workstation Orb", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            apiClient.updateBaseUrl(host)
+            lifecycleScope.launch {
+                val deviceId = WrenE2eeCrypto.deviceId(this@MainActivity)
+                val devicePublic = e2ee.devicePublicKeySpkiB64()
+                val signature = e2ee.pairingSignature(code, deviceId, devicePublic)
+                val result = apiClient.completePairing(
+                    code, deviceId, devicePublic, Build.MODEL ?: "Android", signature, e2ee
+                )
+                result.fold(
+                    onSuccess = { obj ->
+                        // completePairing already verified the workstation signature
+                        // and the code-bound confirmation before reaching here.
+                        val realDeviceId = obj.optString("device_id", deviceId)
+                        val wsPublic = obj.optString("workstation_public_key")
+                        val generation = obj.optInt("key_generation", 1)
+                        prefs.edit()
+                            .putString(PREF_HOST, host)
+                            .putBoolean(PREF_PAIRED, true)
+                            .putString(PREF_DEVICE_ID, realDeviceId)
+                            .putString(PREF_WS_PUBLIC, wsPublic)
+                            .putInt(PREF_KEY_GEN, generation)
+                            .putInt(PREF_COUNTER, 0)
+                            .apply()
+                        apiClient.setPairingState(realDeviceId, wsPublic, generation, 0)
+                        editPairCode.setText("")
+                        updateStatus()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Paired with workstation (generation $generation)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Pairing failed: ${err.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                )
+            }
+        }
+
+        btnUnpair.setOnClickListener {
+            prefs.edit()
+                .putBoolean(PREF_PAIRED, false)
+                .remove(PREF_DEVICE_ID)
+                .remove(PREF_WS_PUBLIC)
+                .remove(PREF_KEY_GEN)
+                .remove(PREF_COUNTER)
+                .apply()
+            apiClient.clearPairingState()
+            WrenE2eeCrypto.deleteDeviceKeys(this)
+            updateStatus()
+            Toast.makeText(
+                this,
+                "Unpaired on this phone. Revoke it on the workstation Orb too.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        pairStatusText.text = if (prefs.getBoolean(PREF_PAIRED, false)) {
+            "Paired (generation ${prefs.getInt(PREF_KEY_GEN, 0)}). Status calls use end-to-end encryption."
+        } else {
+            "Not paired. Enter the workstation URL and a code from the Orb's PAIR button."
+        }
 
         btnOverlay.setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -162,10 +262,16 @@ class MainActivity : AppCompatActivity() {
         val hasA11y = WrenAccessibilityService.instance != null
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val paired = prefs.getBoolean(PREF_PAIRED, false)
+
         val sb = StringBuilder("=== Service Status ===\n")
         sb.append("• Overlay Permission: ").append(if (hasOverlay) "READY" else "NEEDED").append("\n")
         sb.append("• Accessibility Service: ").append(if (hasA11y) "ACTIVE" else "DISABLED").append("\n")
         sb.append("• Microphone Access: ").append(if (hasMic) "GRANTED" else "NEEDED").append("\n")
+        sb.append("• E2EE Device Pairing: ")
+            .append(if (paired) "ACTIVE (generation ${prefs.getInt(PREF_KEY_GEN, 0)})" else "NOT PAIRED")
+            .append("\n")
 
         statusText.text = sb.toString()
     }

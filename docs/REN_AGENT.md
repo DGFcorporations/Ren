@@ -47,9 +47,13 @@ Speech-to-text prefers the workstation bridge (`http://127.0.0.1:8787/v1/audio/t
 
 1. Download the **ren-android** APK from the GitHub Actions artifact or the release on this repo.
 2. Install it (Android will ask you to allow installs from the browser or Files app).
-3. Open Ren. Type the workstation URL printed at startup (LAN or Tailscale, port `8765`) and the pairing token. The app does not come with an address or a password.
+3. Open Ren. Type the workstation URL printed at startup (LAN or Tailscale, port `8765`). Authenticate either with the pairing token, or with an E2EE pairing code from the local Orb (12 characters, single-use, 120-second TTL). The app does not come with an address or a password.
 4. Grant overlay, accessibility, microphone, and notifications.
 5. Tap **Launch Ren orb**.
+
+### E2EE pairing (optional)
+
+On the workstation Orb, request a pairing code (trusted-local Orb cookie lane: `POST /api/pair/challenge`). On the phone, enter the workstation URL and that code, then tap **Pair this phone**. The phone sends a code-derived HMAC proof with a fresh nonce, never the raw code, and signs the pairing transcript with its P-256 key. The workstation registers the device with a key generation and a deterministic principal (`read` + `write` scopes, never `admin`/`approve`), then returns its identity public key with an ECDSA signature over the confirmation transcript and an HMAC key confirmation bound to the typed code. The phone verifies both before it stores the workstation key; a substituted workstation key, a tampered response, or a wrong code fails pairing. Paired requests are sent to `POST /api/pair/envelope` as AES-256-GCM envelopes with a monotonic counter and are authenticated with ECDH P-256 + HKDF-SHA256. Replays, tampered envelopes, expired/used codes, and revoked generations fail closed. Manage devices with `GET /api/pair/devices` and revoke one with `POST /api/pair/revoke` from the local Orb only. The **Unpair** button on the phone clears its local keys; also revoke the device on the workstation Orb.
 
 Tap the orb to dictate. You see the words as you speak. When you stop, a card shows the text that would be pasted. **Paste here** writes it into the focused field. **Ask Ren** sends it to the workstation and shows the reply on the card. Nothing is pasted until you press Paste here. Dismiss throws the preview away.
 
