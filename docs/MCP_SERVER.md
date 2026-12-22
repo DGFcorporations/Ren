@@ -190,3 +190,12 @@ hotkeys yield (`409 remote_agent_session`, lease `WREN_REMOTE_SESSION_TTL`,
 default 180s). Delegation endpoints (`/api/memory/*`, `/api/handoffs*`,
 `/api/agents/hello`) are NOT yield-blocked — they are the agent's surface.
 `POST /api/session/release` is the owner's kill-switch.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — MCP request error rate, latency, and unauthorized-tool attempt count.
+- ML seam: None — typed JSON-RPC validation, schema checks, allowlisted tool forwarding, and local auth are sufficient because the bridge performs no inference or ranking; reopen only if a tool-priority or request classifier is proposed with human labels.
+- Determinism: Fixed deterministic rules, ordered inputs, explicit tie-break, and versioned rule inputs; no model or learned parameter in this path.
+- Data & eval: Not applicable (no model, no labels); any future seam follows the fleet policy with human labels only, frozen split hash, shadow mode, 95% Wilson interval + n.
+- Cost target & measurement: No new LLM cost; measure bridge p50/p95 latency and error rate per 1,000 calls; abort on auth or schema regression.
+- Fallback: Reject malformed, unauthenticated, or out-of-allowlist calls with a typed error and never forward them.
+- Status: off (no ML active in this contract).

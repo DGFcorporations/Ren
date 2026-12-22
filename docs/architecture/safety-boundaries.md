@@ -137,3 +137,12 @@
 - Post-Implementation Audit: PASS. Blast radius matched; all seven invariants have regression coverage; all three approval continuation call sites pass tool, arguments, and agent; no secret material or unrelated source changes were introduced.
 - Status: AUDITED (2026-11-28)
 - Downstream Consumers: FastAPI WebSocket clients, MCP clients and agent tokens, AgentWorkspace approval continuations, live-context REST/WebSocket/MCP consumers, Android floating orb.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — blocked-action correctness and false-allow incidents (target: 0 false allows).
+- ML seam: None — deterministic allow/deny policy, hard safety stops, and explicit approval checks are sufficient because safety boundaries must never be learned or relaxed by a score; reopen only if never for boundary decisions; a separate non-safety classifier may be proposed elsewhere.
+- Determinism: Fixed deterministic rules, ordered inputs, explicit tie-break, and versioned rule inputs; no model or learned parameter in this path.
+- Data & eval: Not applicable (no model, no labels); any future seam follows the fleet policy with human labels only, frozen split hash, shadow mode, 95% Wilson interval + n.
+- Cost target & measurement: No new LLM cost; measure blocked-action audit pass rate and reviewer minutes per 1,000 checks; abort on any false allow.
+- Fallback: Deny and stop on unknown, missing, or conflicting state; hard boundaries stay first.
+- Status: off (no ML active in this contract).

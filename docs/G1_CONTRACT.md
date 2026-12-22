@@ -72,3 +72,12 @@ Fixture UI always shows 'SYNTHETIC FIXTURE — no messages sent'. Account and re
 ## Integration conventions
 
 Owner for app is a fixed synthetic owner, not user-supplied identity. Main API adds CSRF/same-origin/loopback checks. RunId/requestId are synthetic identifiers. Real target-account functionality stays disabled and plainly labeled. No high-failure claims or use of 300 mock trials to claim real-device reliability.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — ledger/browser/controller conformance pass rate, test minutes, and zero external-network or live-credential use.
+- ML seam: None — deterministic SQLite revisions, CAS checks, one-shot approval digests, expiry checks, loopback allowlists, and scripted fixture responses are sufficient because G1 forbids live model, speech, or provider calls and its planner consumes fixture IDs; reopen only if a model is proposed for element matching or prioritisation with human labels, frozen split, and a new owner-approved contract.
+- Determinism: Fixed deterministic rules, ordered inputs, explicit tie-break, and versioned rule inputs; no model or learned parameter in this path.
+- Data & eval: Not applicable (no model, no labels); any future seam follows the fleet policy with human labels only, frozen split hash, shadow mode, 95% Wilson interval + n.
+- Cost target & measurement: No new LLM cost; measure offline test runtime and defect escape rate per 1,000 runs; abort on any external call or approval bypass.
+- Fallback: Reject stale, changed, expired, replayed, unapproved, or out-of-origin actions; mark uncertain when a browser write may have happened and never auto-resume.
+- Status: off (G1 offline fixture contract; no ML or live model active).

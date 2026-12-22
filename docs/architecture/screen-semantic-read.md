@@ -78,3 +78,12 @@
 - **Manual/live:** `agent-desktop status`; focus gnome-calculator → `curl -H "Authorization: Bearer $TOKEN" localhost:8765/api/screen/tree` shows elements; `ren_screen_read{deep:true}` via MCP returns `desktop_tree`; asking Ren "what's on my screen" cites real elements.
 - **Status:** UNDER_REVIEW
 - **Downstream Consumers:** orb UI, MCP callers, converse().
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — element-read accuracy, p95 latency, and permission-violation count (target: 0).
+- ML seam: shadow-only pinned local element-matching classifier may rank ambiguous DOM/accessibility-tree candidates after 150 human-labelled pairs; deterministic tree lookup, bounds, and permission gates decide first; no model active.
+- Determinism: fixed snapshot schema, ordered candidate features, pinned model artifact hash/version, fixed seed, explicit tie-break, canonical input/cache key; deterministic tree walk fallback.
+- Data & eval: Human-confirmed element labels only; frozen time split hash; shadow must leave the selected element unchanged for 100% of calls; report accuracy, abstain rate, 95% Wilson interval + n; at least 150 labelled outcomes per gate head.
+- Cost target & measurement: No new LLM cost; measure read latency and wrong-element rate per 1,000 reads before/after; abort if latency rises or accuracy drops.
+- Fallback: Use deterministic semantic tree lookup or return not-found; never click or write outside the approved scope.
+- Status: off (shadow seam only; no model active).

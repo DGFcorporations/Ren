@@ -126,3 +126,12 @@ Any file NOT listed below is strictly OUT OF SCOPE during Phase 3 execution.
   - Start Ren locally (`./run_ren.sh`), toggle hands-free on `/api/voice/config`, verify `"Hey Ren"` trigger (or PTT + VAD auto-stop), verify sentence-1 TTS starts before full reply completes, verify speaking over Ren halts playback, and test `"volume down 10"` / `"stop"`.
 - **Status:** `IMPLEMENTED` (Owner picks `1A, 2B` — 34/34 focused tests GREEN, ruff 0 errors; local uncommitted pending owner commit/review decision)
 - **Downstream Consumers:** `WrenController`, `orb_preview` dashboard/orb UI, `cli.py` hotkeys, `ren-mcp` remote agents.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — turn latency p50/p95, interruption accuracy, dropped-turn rate, and cost per 1,000 turns.
+- ML seam: shadow-only pinned local voice-activity/endpointing model may score turn boundaries after human-labelled audio windows; deterministic frame timing, sample-rate, interruption, and stop gates decide first; no model active.
+- Determinism: fixed frame/sample-rate contract, ordered event log, pinned model hash/version, fixed seed, tie-break, canonical input/cache key; deterministic timeout fallback.
+- Data & eval: Human-labelled turn boundaries only; frozen time split hash; shadow leaves turn decisions unchanged 100%; report latency, false cut-off rate, abstain rate, 95% Wilson interval + n; at least 150 windows per head.
+- Cost target & measurement: No new LLM cost; measure p95 turn latency and cost per 1,000 turns; abort if latency or cut-off error regresses.
+- Fallback: Use deterministic timer/energy endpointing and the immediate stop/interrupt rule; never hold audio for model inference.
+- Status: off (shadow seam only; no model active).

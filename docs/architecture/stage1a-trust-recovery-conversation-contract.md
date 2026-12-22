@@ -450,3 +450,12 @@ OUTER
 - **Sandbox deviation:** the §8 command binds `$HOME/.cache/ms-playwright`, which does not exist on this host, so `bwrap` aborts before the first test. The run binds it only when present and sets `XDG_RUNTIME_DIR`; Chromium comes from `/usr`, and `--chdir /tmp` keeps the read-only checkout clean. `ruff` needs `--no-cache` because `/work` is read-only.
 - **Blast-radius audit:** uncommitted changes also touch `src/wren/llm/elevate.py`, `src/wren/stt/engine.py` and `src/wren/tts/engine.py` (plus `tests/wren/test_elevate.py`, `tests/wren/test_tts_stt_cloud.py`), none of which appear in §5. They are converse-model default, STT timeout and Qwen TTS payload changes with no Stage 1A dependency, and must be split out of any Stage 1A commit or admitted by an explicit amendment.
 - **Still open:** the §8 manual/live checks (two-process lock exclusion, Orb conversation during a controlled remote browser workflow, local human-confirmation path, restart matrix) and the independent PASS plus owner approval above. Status stays `UNDER_REVIEW`; the verification record is evidence, not approval.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — recovery completion, duplicate-send rate (target: 0), and reviewer minutes per 1,000 conversations.
+- ML seam: None — deterministic consent, confirmation, recovery state machine, and idempotency keys are sufficient because trust and concurrent-conversation transitions require auditable hard rules; reopen only if an intent or duplicate-risk classifier is proposed with human-confirmed outcomes.
+- Determinism: Fixed deterministic rules, ordered inputs, explicit tie-break, and versioned rule inputs; no model or learned parameter in this path.
+- Data & eval: Not applicable (no model, no labels); any future seam follows the fleet policy with human labels only, frozen split hash, shadow mode, 95% Wilson interval + n.
+- Cost target & measurement: No new LLM cost; measure recovery success and duplicate actions per 1,000 conversations; abort on any unconfirmed action.
+- Fallback: Hold for explicit confirmation and fail closed to the deterministic recovery state; never replay an uncertain send.
+- Status: off (no ML active in this contract).
