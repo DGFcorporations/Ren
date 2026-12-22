@@ -31,6 +31,8 @@ READ_TOOL_CASES = {
     "ren_memory_recall": {},
     "ren_handoff_list": {},
     "ren_secret_list": {},
+    "ren_skill_list": {},
+    "ren_skill_read": {"slug": "example", "kind": "active"},
     "ren_live_context": {},
     "ren_work_actions": {},
     "ren_work_status": {},
@@ -60,6 +62,7 @@ WRITE_TOOLS = {
     "ren_work_cancel",
     "ren_work_resolve",
     "ren_approval_revise",
+    "ren_skill_promote",
     "ren_secret_request",
 }
 

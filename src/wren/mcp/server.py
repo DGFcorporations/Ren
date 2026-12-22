@@ -284,6 +284,39 @@ TOOLS = [
         },
     },
     {
+        "name": "ren_skill_list",
+        "description": "List Ren-local draft and active skills (read-only).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ren_skill_read",
+        "description": "Read a Ren-local SKILL.md (active or draft, read-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "kind": {"type": "string", "enum": ["active", "draft"]},
+            },
+            "required": ["slug"],
+        },
+    },
+    {
+        "name": "ren_skill_promote",
+        "description": (
+            "Promote a draft Ren-local skill to active using an independent "
+            "approval card (approve scope required)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "action_id": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["slug", "action_id"],
+        },
+    },
+    {
         "name": "ren_speak",
         "description": "Speak text aloud on the workstation through Ren's TTS chain — "
         "remote agents borrow his voice.",
@@ -875,6 +908,27 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
             from wren.core.secrets import SealedSecretStore
 
             return {"secrets": SealedSecretStore().list_secrets()}
+        if name == "ren_skill_list":
+            from wren.skills.proposals import SkillProposalStore
+
+            return {"skills": SkillProposalStore().list_skills()}
+        if name == "ren_skill_read":
+            from wren.skills.proposals import SkillProposalStore
+
+            return SkillProposalStore().read_skill(
+                args.get("slug", ""), kind=args.get("kind") or "active"
+            )
+        if name == "ren_skill_promote":
+            from wren.skills.proposals import SkillProposalStore
+
+            principal = _principal()
+            return SkillProposalStore().promote_with_approval(
+                args["slug"],
+                args["action_id"],
+                principal,
+                controller.agentwork,
+                reason=args.get("reason"),
+            )
         if name == "ren_secret_request":
             from wren.core.audit_md import append_audit_entry
             from wren.core.secrets import normalize_origin, validate_secret_name

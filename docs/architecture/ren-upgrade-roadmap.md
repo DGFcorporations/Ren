@@ -91,6 +91,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - `[MODIFY]` `src/wren/llm/elevate.py` — skill-draft prompt template.
 - `[MODIFY]` `src/wren/mcp/server.py` + `src/wren/core/auth.py` — list/read = `read`, promote = `approve`.
 - `[NEW]` `tests/wren/test_skill_proposals.py`.
+- `[MODIFY]` `tests/wren/test_delegation.py` — classify `ren_skill_list`, `ren_skill_read`, `ren_skill_promote`.
 
 ### S7 — Telegram Gateway + Local Scheduler (Hermes pattern, Telegram-only per `2A`, default OFF)
 - `[NEW]` `src/wren/gateway/__init__.py`
@@ -126,7 +127,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - **Automated Verification Commands:** `pytest -q tests/wren` (capture `PIPESTATUS[0]`, no `timeout` wrapper due to pre-existing interpreter exit teardown) and `ruff check src tests`.
 - **Android Build Verification (S4):** Debug APK verified locally with `./gradlew assembleDebug` (Android SDK present; AGP 8.5.0, Kotlin 2.0.0, compileSdk 34; one pre-existing deprecation warning in `WrenAccessibilityService.kt`). GitHub Actions (`.github/workflows/android-apk.yml`) builds the APK in CI. Python↔wire-format crypto contract tests run locally under `pytest`.
 - **Review & Gate (`3A`):** Antigravity implements · Devin reviews · `qoder-cli` gates (PAX shadow).
-- **Status:** `APPROVED` (`2026-12-20`, owner: `1A`) · S1–S5 implemented locally; S6–S8 pending.
+- **Status:** `APPROVED` (`2026-12-20`, owner: `1A`) · S1–S6 implemented locally; S7–S8 pending.
 - **Branch / Baseline:** `pilot/voice-memory-browser` (`331 passed`)
 
 ## 8. Locked Owner Decisions (`2026-12-20`)

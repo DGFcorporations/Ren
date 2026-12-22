@@ -52,6 +52,13 @@ Be sharp, insightful, and concise:
 Keep it punchy, conversational, and grounded in DGF standards.
 """
 
+SYSTEM_SKILL_DRAFT_PROMPT = """You are Ren's Skill Proposal Drafter.
+Given a completed multi-step action and its verified step receipts, draft a concise,
+reusable SKILL.md procedure strictly in Markdown with YAML frontmatter (status: draft).
+NEVER include secrets, tokens, passwords, or private paths.
+Return ONLY the SKILL.md body.
+"""
+
 SYSTEM_TALK_PROMPT = """You are Ren, Chandler's floating plasma-orb AI companion on his workstation.
 Speak in warm, sharp, natural spoken English — 1 to 3 concise sentences unless asked for detail.
 Answer only the message the user actually sent. If it looks like a speech-recognition
@@ -165,6 +172,20 @@ class PromptElevator:
             if token not in elevated_lower:
                 return False
         return True
+
+    @staticmethod
+    def format_active_skills_context(skills: list[dict]) -> str:
+        """Format FTS-recalled active Ren-local skills for agent-mode context."""
+        if not skills:
+            return ""
+        lines = ["ACTIVE SKILLS:"]
+        for skill in skills[:3]:
+            slug = str(skill.get("slug") or "")
+            title = str(skill.get("title") or slug)
+            snippet = str(skill.get("content") or "").strip().splitlines()
+            preview = " ".join(line.strip() for line in snippet[:6] if line.strip())
+            lines.append(f"- {title} ({slug}): {preview[:240]}")
+        return "\n".join(lines)
 
     def elevate(
         self,

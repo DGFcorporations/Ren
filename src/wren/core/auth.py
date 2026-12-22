@@ -58,6 +58,8 @@ READ_TOOLS = {
     "ren_converse",
     "ren_live_converse",
     "ren_secret_list",
+    "ren_skill_list",
+    "ren_skill_read",
 }
 WRITE_TOOLS = {
     "ren_dictate",
@@ -75,7 +77,7 @@ WRITE_TOOLS = {
     "ren_work_cancel",
     "ren_secret_request",
 }
-APPROVE_TOOLS = {"ren_work_resolve", "ren_approval_revise"}
+APPROVE_TOOLS = {"ren_work_resolve", "ren_approval_revise", "ren_skill_promote"}
 ADMIN_TOOLS = {"ren_work_policy", "ren_trace_list"}
 KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS | APPROVE_TOOLS | ADMIN_TOOLS | {
     "ren_files",
