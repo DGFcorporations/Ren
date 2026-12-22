@@ -75,7 +75,7 @@ WRITE_TOOLS = {
     "ren_work_cancel",
     "ren_secret_request",
 }
-APPROVE_TOOLS = {"ren_work_resolve"}
+APPROVE_TOOLS = {"ren_work_resolve", "ren_approval_revise"}
 ADMIN_TOOLS = {"ren_work_policy", "ren_trace_list"}
 KNOWN_TOOLS = READ_TOOLS | WRITE_TOOLS | APPROVE_TOOLS | ADMIN_TOOLS | {
     "ren_files",

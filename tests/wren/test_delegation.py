@@ -59,6 +59,7 @@ WRITE_TOOLS = {
     "ren_work_begin",
     "ren_work_cancel",
     "ren_work_resolve",
+    "ren_approval_revise",
     "ren_secret_request",
 }
 

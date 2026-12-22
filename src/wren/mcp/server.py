@@ -431,6 +431,24 @@ TOOLS = [
         },
     },
     {
+        "name": "ren_approval_revise",
+        "description": (
+            "Revise a pending approval card with updated args (approve scope required). "
+            "Creates a new approval version and marks the old digest superseded."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action_id": {"type": "string"},
+                "revised_args": {"type": "object"},
+                "approve": {"type": "boolean"},
+                "reason": {"type": "string"},
+                "expected_digest": {"type": "string"},
+            },
+            "required": ["action_id", "revised_args"],
+        },
+    },
+    {
         "name": "ren_work_policy",
         "description": "Get or set this principal's own policy (rate quotas, write allow).",
         "inputSchema": {
@@ -496,6 +514,7 @@ DURABLE_LANE_TOOLS = frozenset(
         "ren_work_poll",
         "ren_work_approvals",
         "ren_work_resolve",
+        "ren_approval_revise",
         "ren_work_policy",
     }
 )
@@ -736,6 +755,30 @@ def _handle_work_resolve(controller: Any, args: dict) -> dict:
     return controller.agentwork.bridge.resolve(
         args["action_id"], bool(args["approved"]), _principal(), reason=args.get("reason")
     )
+
+
+def _handle_approval_revise(controller: Any, args: dict) -> dict:
+    from wren.core.audit_md import append_audit_entry
+
+    principal = _principal()
+    out = controller.agentwork.bridge.revise(
+        args["action_id"],
+        args["revised_args"],
+        principal,
+        approve=bool(args.get("approve", False)),
+        reason=args.get("reason"),
+        expected_digest=args.get("expected_digest"),
+    )
+    append_audit_entry(
+        "approval.revise",
+        principal_id=principal.get("principal_id") or "anonymous",
+        actor_name=principal.get("name") or "approver",
+        summary=(
+            f"action_id={args['action_id']} "
+            f"ver={out.get('approval_version')} status={out.get('status')}"
+        ),
+    )
+    return out
 
 
 def _handle_work_policy(controller: Any, args: dict) -> dict:
@@ -1100,6 +1143,8 @@ def _dispatch_local(controller: Any, name: str, args: dict) -> dict:
             return _handle_work_approvals(controller, args)
         if name == "ren_work_resolve":
             return _handle_work_resolve(controller, args)
+        if name == "ren_approval_revise":
+            return _handle_approval_revise(controller, args)
         if name == "ren_work_policy":
             return _handle_work_policy(controller, args)
         if name == "ren_work_route":
@@ -1221,6 +1266,17 @@ def dispatch(name: str, args: dict) -> dict:
                 "name": args.get("name", ""),
                 "origin": args.get("origin", ""),
                 "reason": args.get("reason", ""),
+            },
+        )
+    if name == "ren_approval_revise":
+        return _request(
+            "POST",
+            f"/api/approvals/{args['action_id']}/revise",
+            {
+                "revised_args": args["revised_args"],
+                "approve": bool(args.get("approve", False)),
+                "reason": args.get("reason"),
+                "expected_digest": args.get("expected_digest"),
             },
         )
     if name == "ren_speak":

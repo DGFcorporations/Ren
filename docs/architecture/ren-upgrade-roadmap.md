@@ -83,6 +83,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - `[MODIFY]` `src/wren/ui/orb_preview.py` — editable field on Orb approval card.
 - `[MODIFY]` `src/wren/mcp/server.py` — `ren_approval_revise` under `approve` scope.
 - `[NEW]` `tests/wren/test_approval_revise.py`.
+- `[MODIFY]` `src/wren/core/auth.py` + `tests/wren/test_delegation.py` + `tests/wren/test_agentwork.py` — register/classify `ren_approval_revise` and update legacy migration `PRAGMA user_version` assertion to `2`.
 
 ### S6 — Skill Proposal Loop (Hermes MIT pattern)
 - `[NEW]` `src/wren/skills/__init__.py`
@@ -125,7 +126,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - **Automated Verification Commands:** `pytest -q tests/wren` (capture `PIPESTATUS[0]`, no `timeout` wrapper due to pre-existing interpreter exit teardown) and `ruff check src tests`.
 - **Android Build Verification (S4):** Debug APK verified locally with `./gradlew assembleDebug` (Android SDK present; AGP 8.5.0, Kotlin 2.0.0, compileSdk 34; one pre-existing deprecation warning in `WrenAccessibilityService.kt`). GitHub Actions (`.github/workflows/android-apk.yml`) builds the APK in CI. Python↔wire-format crypto contract tests run locally under `pytest`.
 - **Review & Gate (`3A`):** Antigravity implements · Devin reviews · `qoder-cli` gates (PAX shadow).
-- **Status:** `APPROVED` (`2026-12-20`, owner: `1A`) · S1–S4 implemented locally; S5–S8 pending.
+- **Status:** `APPROVED` (`2026-12-20`, owner: `1A`) · S1–S5 implemented locally; S6–S8 pending.
 - **Branch / Baseline:** `pilot/voice-memory-browser` (`331 passed`)
 
 ## 8. Locked Owner Decisions (`2026-12-20`)

@@ -130,7 +130,7 @@ def test_legacy_database_is_quarantined_and_source_rows_are_preserved(tmp_path):
     conn.close()
 
     ledger = _ledger(tmp_path)
-    assert ledger._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert ledger._conn.execute("PRAGMA user_version").fetchone()[0] == 2
     assert ledger.has_principals()
     with pytest.raises(ActionNotFound):
         ledger.get_session("old-session", _principal("alice"))

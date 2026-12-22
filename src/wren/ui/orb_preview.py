@@ -726,6 +726,18 @@ FLOATING_PLASMA_ORB_HTML = """<!DOCTYPE html>
       title="Click for menu · Drag to move · Alt+Space Talk · Ctrl+Shift Dictate"></div>
   </div>
   <div id="micro-tag">REN</div>
+  <div id="approval-card"
+       style="display:none;margin-top:8px;padding:10px;border:1px solid #334155;
+              border-radius:10px;background:#0f172a">
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:4px">Pending Approval (editable JSON args)</div>
+    <textarea id="approval-args-input" rows="3"
+              style="width:100%;background:#020617;color:#e2e8f0;border:1px solid #334155;
+                     border-radius:6px;font-family:monospace;font-size:11px;padding:6px"></textarea>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button id="approval-revise-btn" type="button">Revise &amp; Approve</button>
+      <button id="approval-deny-btn" type="button">Deny</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -1317,6 +1329,9 @@ def create_app(
     ).hexdigest()
     local_agent = {
         "principal_id": local_principal_id,
+        "installation_id": hashlib.sha256(
+            b"wren-local-install-v1\0" + local_capability.encode("ascii")
+        ).hexdigest()[:32],
         "name": "local",
         "scopes": ["*"],
         "local_operator": True,
@@ -1425,6 +1440,7 @@ def create_app(
             request.state.agent = agent
 
             scopes = set((agent or {}).get("scopes") or [])
+            approval_post = "approve" in scopes and path.startswith("/api/approvals/")
             if (
                 agent is not None
                 and not agent.get("local_operator")
@@ -1432,6 +1448,7 @@ def create_app(
                 and path.startswith("/api/")
                 and "*" not in scopes
                 and "write" not in scopes
+                and not approval_post
             ):
                 response = JSONResponse(
                     status_code=403,
@@ -1895,6 +1912,80 @@ def create_app(
             "origin": clean_origin,
             "requires_local_orb_entry": True,
         }
+
+    class ApprovalReviseRequest(BaseModel):
+        revised_args: dict
+        approve: bool = False
+        reason: str | None = None
+        expected_digest: str | None = None
+
+    class ApprovalResolveRequest(BaseModel):
+        approved: bool
+        reason: str | None = None
+        expected_digest: str | None = None
+
+    @app.get("/api/approvals")
+    def approvals_list(request: Request):
+        agent = getattr(request.state, "agent", None)
+        if agent is None:
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        return {"approvals": controller.agentwork.bridge.list_pending(agent)}
+
+    @app.post("/api/approvals/{action_id}/revise")
+    def approvals_revise(action_id: str, req: ApprovalReviseRequest, request: Request):
+        from wren.agentwork import ActionNotFound, AgentWorkError
+        from wren.core.audit_md import append_audit_entry
+
+        agent = getattr(request.state, "agent", None) or {}
+        scopes = set(agent.get("scopes") or [])
+        if not agent.get("local_operator") and not scopes.intersection({"approve", "*"}):
+            raise HTTPException(status_code=403, detail="approval scope required")
+        try:
+            out = controller.agentwork.bridge.revise(
+                action_id,
+                req.revised_args,
+                agent,
+                approve=req.approve,
+                reason=req.reason,
+                expected_digest=req.expected_digest,
+            )
+            append_audit_entry(
+                "approval.revise",
+                principal_id=agent.get("principal_id") or "anonymous",
+                actor_name=agent.get("name") or "approver",
+                summary=(
+                    f"action_id={action_id} "
+                    f"ver={out.get('approval_version')} status={out.get('status')}"
+                ),
+            )
+            return out
+        except ActionNotFound as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        except AgentWorkError as e:
+            code = 403 if ("self approval" in str(e) or "scope required" in str(e)) else 400
+            raise HTTPException(status_code=code, detail=str(e)) from e
+
+    @app.post("/api/approvals/{action_id}/resolve")
+    def approvals_resolve(action_id: str, req: ApprovalResolveRequest, request: Request):
+        from wren.agentwork import ActionNotFound, AgentWorkError
+
+        agent = getattr(request.state, "agent", None) or {}
+        scopes = set(agent.get("scopes") or [])
+        if not agent.get("local_operator") and not scopes.intersection({"approve", "*"}):
+            raise HTTPException(status_code=403, detail="approval scope required")
+        try:
+            return controller.agentwork.bridge.resolve(
+                action_id,
+                req.approved,
+                agent,
+                reason=req.reason,
+                expected_digest=req.expected_digest,
+            )
+        except ActionNotFound as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        except AgentWorkError as e:
+            code = 403 if ("self approval" in str(e) or "scope required" in str(e)) else 400
+            raise HTTPException(status_code=code, detail=str(e)) from e
 
     @app.post("/api/mode")
     def set_mode(req: ModeRequest):

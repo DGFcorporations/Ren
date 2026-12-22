@@ -56,7 +56,8 @@ _SCHEMA_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_actions_status ON actions(status)",
     """
     CREATE TABLE IF NOT EXISTS approvals (
-        action_id TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL,
+        approval_version INTEGER NOT NULL DEFAULT 1 CHECK(approval_version>=1),
         requester_principal_id TEXT NOT NULL CHECK(length(requester_principal_id)=64),
         session_id TEXT NOT NULL,
         tool TEXT NOT NULL,
@@ -65,17 +66,23 @@ _SCHEMA_STATEMENTS = (
         policy_version TEXT NOT NULL CHECK(length(policy_version)>0),
         adapter_version TEXT NOT NULL,
         expected_postcondition_json TEXT NOT NULL,
-        status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','expired','consumed')),
+        status TEXT NOT NULL CHECK(status IN (
+            'pending','approved','denied','expired','consumed','superseded'
+        )),
         created_at REAL NOT NULL,
         expires_at REAL NOT NULL,
         decided_at REAL,
         approver_principal_id TEXT CHECK(length(approver_principal_id)=64),
         decision_reason TEXT CHECK(decision_reason IS NULL OR length(decision_reason)<=2000),
+        superseded_by_digest TEXT CHECK(
+            superseded_by_digest IS NULL OR length(superseded_by_digest)=64
+        ),
+        PRIMARY KEY(action_id, approval_version),
         CHECK(approver_principal_id IS NULL OR approver_principal_id != requester_principal_id),
         CHECK(
             (status='pending' AND decided_at IS NULL AND approver_principal_id IS NULL) OR
-            (status IN ('approved','denied','consumed') AND decided_at IS NOT NULL
-                AND approver_principal_id IS NOT NULL) OR
+            (status IN ('approved','denied','consumed','superseded')
+                AND decided_at IS NOT NULL AND approver_principal_id IS NOT NULL) OR
             (status='expired' AND decided_at IS NOT NULL AND approver_principal_id IS NULL)
         ),
         FOREIGN KEY(action_id, session_id, requester_principal_id)
@@ -83,6 +90,7 @@ _SCHEMA_STATEMENTS = (
         FOREIGN KEY(action_id, tool) REFERENCES actions(id, tool)
     )
     """,
+    "CREATE INDEX IF NOT EXISTS idx_approvals_action_ver ON approvals(action_id, approval_version DESC)",
     """
     CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,8 +131,8 @@ _ACTIVE_ACTION = {"queued", "running", "awaiting_approval", "approved", "executi
 _TERMINAL_ACTION = {"completed", "cancelled", "failed", "denied", "expired", "uncertain", "interrupted"}
 _ACTION_STATUSES = _ACTIVE_ACTION | _TERMINAL_ACTION
 _CONTINUATION_FIELDS = {"work", "action_id", "confirm", "approval_id", "session_id"}
-_APPROVAL_STATUSES = {"pending", "approved", "denied", "expired", "consumed"}
-_SCHEMA_VERSION = 1
+_APPROVAL_STATUSES = {"pending", "approved", "denied", "expired", "consumed", "superseded"}
+_SCHEMA_VERSION = 2
 
 
 class AgentWorkError(ValueError):
@@ -218,7 +226,7 @@ class AgentWorkLedger:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, _SCHEMA_VERSION}:
+            if version not in {0, 1, _SCHEMA_VERSION}:
                 raise AgentWorkError(f"unsupported AgentWork schema version {version}")
             tables = {
                 row["name"]
@@ -226,10 +234,43 @@ class AgentWorkLedger:
             }
             if version == 0 and "sessions" in tables:
                 self._migrate_legacy()
+            elif version == 1 and "approvals" in tables:
+                self._migrate_v1_to_v2()
             else:
                 with self._conn:
                     self._create_schema()
                     self._conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+
+    def _migrate_v1_to_v2(self) -> None:
+        self._conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with self._conn:
+                self._conn.execute("ALTER TABLE approvals RENAME TO approvals_v1_backup")
+                self._create_schema()
+                self._conn.execute(
+                    "INSERT INTO approvals("
+                    "action_id,approval_version,requester_principal_id,session_id,tool,"
+                    "semantic_args_json,digest_sha256,policy_version,adapter_version,"
+                    "expected_postcondition_json,status,created_at,expires_at,decided_at,"
+                    "approver_principal_id,decision_reason,superseded_by_digest"
+                    ") SELECT action_id,1,requester_principal_id,session_id,tool,"
+                    "semantic_args_json,digest_sha256,policy_version,adapter_version,"
+                    "expected_postcondition_json,status,created_at,expires_at,decided_at,"
+                    "approver_principal_id,decision_reason,NULL FROM approvals_v1_backup"
+                )
+                self._conn.execute("DROP TABLE approvals_v1_backup")
+                self._conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+        finally:
+            self._conn.execute("PRAGMA foreign_keys=ON")
+        fk_errors = self._conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_errors:
+            raise AgentWorkError(f"foreign key check failed after v2 migration: {fk_errors}")
+
+    def _latest_approval_locked(self, action_id: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM approvals WHERE action_id=? ORDER BY approval_version DESC LIMIT 1",
+            (action_id,),
+        ).fetchone()
 
     def _create_schema(self) -> None:
         for statement in _SCHEMA_STATEMENTS:
@@ -654,9 +695,7 @@ class AgentWorkLedger:
                 row, tool=tool, args=args, session_id=session_id
             ):
                 return False
-            approval = self._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            approval = self._latest_approval_locked(action_id)
             return self._approval_matches_action(row, approval)
 
     def claim_approved(
@@ -675,9 +714,7 @@ class AgentWorkLedger:
             self._owned(row, principal)
             if not self._binding_matches_row(row, tool=tool, args=args, session_id=session_id):
                 return self._action_public(row), False
-            approval = self._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            approval = self._latest_approval_locked(action_id)
             if not self._approval_matches_action(row, approval):
                 return self._action_public(row), False
             if row["status"] in {"awaiting_approval", "approved"} and self._clock() >= approval["expires_at"]:
@@ -705,15 +742,14 @@ class AgentWorkLedger:
                 raise ActionNotFound("action not found")
             if row["status"] == "completed":
                 return self._action_public(row)
-            approval = self._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            approval = self._latest_approval_locked(action_id)
             if approval is not None:
                 if approval["status"] != "approved" or row["status"] != "executing":
                     raise AgentWorkError("approved execution is required before completion")
                 self._conn.execute(
-                    "UPDATE approvals SET status='consumed' WHERE action_id=? AND status='approved'",
-                    (action_id,),
+                    "UPDATE approvals SET status='consumed' "
+                    "WHERE action_id=? AND approval_version=? AND status='approved'",
+                    (action_id, approval["approval_version"]),
                 )
             self._conn.execute(
                 "UPDATE actions SET status='completed',receipt_json=?,progress=1.0,updated=? WHERE id=?",
@@ -738,9 +774,7 @@ class AgentWorkLedger:
             row = self._conn.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
             if row is None:
                 raise ActionNotFound("action not found")
-            approval = self._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            approval = self._latest_approval_locked(action_id)
             if approval is not None:
                 self._expire_locked(row, approval)
             else:
@@ -757,8 +791,8 @@ class AgentWorkLedger:
         self._conn.execute(
             "UPDATE approvals SET status='expired',decided_at=?,decision_reason=?,"
             "approver_principal_id=NULL "
-            "WHERE action_id=? AND status IN ('pending','approved')",
-            (now, "approval expired", action["id"]),
+            "WHERE action_id=? AND approval_version=? AND status IN ('pending','approved')",
+            (now, "approval expired", action["id"], approval["approval_version"]),
         )
         self._conn.execute(
             "UPDATE actions SET status='expired',error=?,updated=? WHERE id=? AND status IN "
@@ -1144,9 +1178,7 @@ class ApprovalBridge:
             ).fetchone()
             if action is None:
                 raise ActionNotFound("action not found")
-            existing = self.ledger._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            existing = self.ledger._latest_approval_locked(action_id)
             if existing is not None:
                 return self._public(existing)
             if action["status"] not in {"running", "awaiting_approval"}:
@@ -1161,10 +1193,10 @@ class ApprovalBridge:
                 expected_postcondition=expected_postcondition,
             )
             self.ledger._conn.execute(
-                "INSERT INTO approvals(action_id,requester_principal_id,session_id,tool,"
+                "INSERT INTO approvals(action_id,approval_version,requester_principal_id,session_id,tool,"
                 "semantic_args_json,digest_sha256,policy_version,adapter_version,"
                 "expected_postcondition_json,status,created_at,expires_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)",
+                "VALUES(?,1,?,?,?,?,?,?,?,?,'pending',?,?)",
                 (action_id, action["principal_id"], action["session_id"], action["tool"],
                  action["semantic_args_json"], digest, policy_version, adapter_version,
                  canonical_json(expected_postcondition), now, now + float(ttl_s)),
@@ -1175,25 +1207,129 @@ class ApprovalBridge:
             )
             self.ledger._insert_event(
                 action["session_id"], action["principal_id"], "approval",
-                {"id": action_id, "action_id": action_id, "status": "pending"},
+                {"id": action_id, "action_id": action_id, "approval_version": 1, "status": "pending"},
             )
-            row = self.ledger._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            row = self.ledger._latest_approval_locked(action_id)
         return self._public(row)
 
     def get(self, action_id: str, principal: dict) -> dict:
         principal_id, _, _ = _principal_fields(principal)
         scopes = set(principal.get("scopes") or [])
         with self.ledger._lock:
-            row = self.ledger._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            row = self.ledger._latest_approval_locked(action_id)
             if row is None:
                 raise ActionNotFound("approval not found")
             if row["requester_principal_id"] != principal_id and not scopes.intersection({"approve", "*"}):
                 raise ActionNotFound("approval not found")
         return self._public(row)
+
+    def list_versions(self, action_id: str, principal: dict) -> list[dict]:
+        principal_id, _, _ = _principal_fields(principal)
+        scopes = set(principal.get("scopes") or [])
+        with self.ledger._lock:
+            rows = self.ledger._conn.execute(
+                "SELECT * FROM approvals WHERE action_id=? ORDER BY approval_version ASC",
+                (action_id,),
+            ).fetchall()
+            if not rows:
+                raise ActionNotFound("approval not found")
+            if (
+                rows[0]["requester_principal_id"] != principal_id
+                and not scopes.intersection({"approve", "*"})
+            ):
+                raise ActionNotFound("approval not found")
+        return [self._public(r) for r in rows]
+
+    def revise(
+        self,
+        action_id: str,
+        revised_args: dict,
+        reviser: dict,
+        *,
+        approve: bool = False,
+        reason: str | None = None,
+        expected_digest: str | None = None,
+    ) -> dict:
+        reviser_id, _, _ = _principal_fields(reviser)
+        if not set(reviser.get("scopes") or []).intersection({"approve", "*"}):
+            raise AgentWorkError("approval scope required")
+        if not isinstance(revised_args, dict):
+            raise AgentWorkError("revised args must be an object")
+        if reason is not None:
+            reason = str(reason)[:2000]
+        now = self.ledger._clock()
+        with self.ledger._lock, self.ledger._conn:
+            row = self.ledger._latest_approval_locked(action_id)
+            if row is None:
+                raise ActionNotFound("approval not found")
+            if row["requester_principal_id"] == reviser_id:
+                raise AgentWorkError("self approval is denied")
+            if row["status"] != "pending":
+                raise AgentWorkError(f"approval is {row['status']} and cannot be revised")
+            if now >= row["expires_at"]:
+                action = self.ledger._conn.execute(
+                    "SELECT * FROM actions WHERE id=?", (action_id,)
+                ).fetchone()
+                self.ledger._expire_locked(action, row)
+                raise AgentWorkError("approval expired")
+            if expected_digest is not None and row["digest_sha256"] != expected_digest:
+                raise AgentWorkError("approval digest mismatch (superseded)")
+            new_semantic = _semantic_args(revised_args)
+            new_semantic_json = canonical_json(new_semantic)
+            if new_semantic_json == row["semantic_args_json"]:
+                raise AgentWorkError("revised args must differ from current args")
+            expected_postcondition = json.loads(row["expected_postcondition_json"])
+            new_digest = _approval_digest(
+                tool=row["tool"],
+                semantic_args=new_semantic,
+                requester_principal_id=row["requester_principal_id"],
+                session_id=row["session_id"],
+                policy_version=row["policy_version"],
+                adapter_version=row["adapter_version"],
+                expected_postcondition=expected_postcondition,
+            )
+            old_ver = int(row["approval_version"])
+            new_ver = old_ver + 1
+            old_digest = row["digest_sha256"]
+            new_status = "approved" if approve else "pending"
+            action_status = "approved" if approve else "awaiting_approval"
+            self.ledger._conn.execute(
+                "UPDATE approvals SET status='superseded',decided_at=?,approver_principal_id=?,"
+                "decision_reason=?,superseded_by_digest=? "
+                "WHERE action_id=? AND approval_version=? AND status='pending'",
+                (now, reviser_id, reason or "superseded by revision", new_digest, action_id, old_ver),
+            )
+            self.ledger._conn.execute(
+                "UPDATE actions SET args_json=?,semantic_args_json=?,status=?,updated=? WHERE id=?",
+                (canonical_json(revised_args), new_semantic_json, action_status, now, action_id),
+            )
+            self.ledger._conn.execute(
+                "INSERT INTO approvals(action_id,approval_version,requester_principal_id,session_id,tool,"
+                "semantic_args_json,digest_sha256,policy_version,adapter_version,"
+                "expected_postcondition_json,status,created_at,expires_at,decided_at,"
+                "approver_principal_id,decision_reason,superseded_by_digest) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                (
+                    action_id, new_ver, row["requester_principal_id"], row["session_id"], row["tool"],
+                    new_semantic_json, new_digest, row["policy_version"], row["adapter_version"],
+                    row["expected_postcondition_json"], new_status, now, row["expires_at"],
+                    now if approve else None, reviser_id if approve else None,
+                    reason if approve else None,
+                ),
+            )
+            self.ledger._insert_event(
+                row["session_id"], row["requester_principal_id"], "approval",
+                {
+                    "id": action_id, "action_id": action_id, "status": new_status,
+                    "old_version": old_ver, "approval_version": new_ver,
+                    "old_digest": old_digest, "digest_sha256": new_digest,
+                    "approver_principal_id": reviser_id, "revised": True, "reason": reason,
+                },
+            )
+            new_row = self.ledger._latest_approval_locked(action_id)
+        out = self._public(new_row)
+        out["superseded_digest"] = old_digest
+        return out
 
     def list_pending(self, principal: dict) -> list[dict]:
         principal_id, _, _ = _principal_fields(principal)
@@ -1224,6 +1360,8 @@ class ApprovalBridge:
         approved: bool,
         approver: dict,
         reason: str | None = None,
+        *,
+        expected_digest: str | None = None,
     ) -> dict:
         approver_id, _, _ = _principal_fields(approver)
         if not set(approver.get("scopes") or []).intersection({"approve", "*"}):
@@ -1232,23 +1370,21 @@ class ApprovalBridge:
             reason = str(reason)[:2000]
         now = self.ledger._clock()
         with self.ledger._lock, self.ledger._conn:
-            row = self.ledger._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            row = self.ledger._latest_approval_locked(action_id)
             if row is None:
                 raise ActionNotFound("approval not found")
             if row["requester_principal_id"] == approver_id:
                 raise AgentWorkError("self approval is denied")
-            if row["status"] in {"expired", "consumed", "denied"}:
+            if expected_digest is not None and row["digest_sha256"] != expected_digest:
+                raise AgentWorkError("approval digest mismatch (superseded)")
+            if row["status"] in {"expired", "consumed", "denied", "superseded"}:
                 return self._public(row)
             if now >= row["expires_at"]:
                 action = self.ledger._conn.execute(
                     "SELECT * FROM actions WHERE id=?", (action_id,)
                 ).fetchone()
                 self.ledger._expire_locked(action, row)
-                return self._public(self.ledger._conn.execute(
-                    "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-                ).fetchone())
+                return self._public(self.ledger._latest_approval_locked(action_id))
             if row["status"] == "approved":
                 if not approved:
                     raise AgentWorkError("approved approval cannot be reversed")
@@ -1256,8 +1392,8 @@ class ApprovalBridge:
             status = "approved" if approved else "denied"
             self.ledger._conn.execute(
                 "UPDATE approvals SET status=?,decided_at=?,approver_principal_id=?,decision_reason=? "
-                "WHERE action_id=? AND status='pending'",
-                (status, now, approver_id, reason, action_id),
+                "WHERE action_id=? AND approval_version=? AND status='pending'",
+                (status, now, approver_id, reason, action_id, row["approval_version"]),
             )
             self.ledger._conn.execute(
                 "UPDATE actions SET status=?,updated=? WHERE id=? AND status='awaiting_approval'",
@@ -1268,9 +1404,7 @@ class ApprovalBridge:
                 {"id": action_id, "action_id": action_id, "status": status,
                  "approver_principal_id": approver_id, "reason": reason},
             )
-            row = self.ledger._conn.execute(
-                "SELECT * FROM approvals WHERE action_id=?", (action_id,)
-            ).fetchone()
+            row = self.ledger._latest_approval_locked(action_id)
         return self._public(row)
 
 
