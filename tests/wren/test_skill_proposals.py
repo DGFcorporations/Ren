@@ -187,3 +187,61 @@ def test_mcp_skill_tools_scopes_and_zero_shared_store_writes(tmp_path, monkeypat
     shared_path = Path("/home/chandler/Dev/agents/shared/skills") / slug
     assert not shared_path.exists()
     assert json.dumps(promoted)
+
+
+def test_promote_binding_tool_slug_digest_consumption_and_replay(tmp_path, monkeypatch):
+    from wren.skills.proposals import SkillProposalError, SkillProposalStore
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    key = load_or_create_installation_key(tmp_path / "wren", principals_exist=False)
+    requester = _principal(key, "tok-req", "writer", ["read", "write", "approve"])
+    approver = _principal(key, "tok-app", "owner", ["read", "approve"])
+
+    ledger = AgentWorkLedger(str(tmp_path / "agentwork.db"))
+    ws = AgentWorkspace(controller=None, ledger=ledger)
+    store = SkillProposalStore()
+
+    draft_a = store.propose_from_action("act-a", "Skill Alpha", _steps(3))
+    draft_b = store.propose_from_action("act-b", "Skill Beta", _steps(3))
+    assert draft_a is not None and draft_b is not None
+    slug_a = draft_a["slug"]
+    slug_b = draft_b["slug"]
+
+    card_a = store.request_promotion(slug_a, requester, ws)
+    aid_a = card_a["action_id"]
+
+    # 1. Wrong-slug: action approved for slug A cannot promote slug B
+    with pytest.raises(SkillProposalError, match="slug"):
+        store.promote_with_approval(slug_b, aid_a, approver, ws)
+
+    # 2. Wrong-tool: action reserved for a different tool cannot promote a skill
+    ws.begin("sess-other", requester, None)
+    other_action, _ = ledger.reserve_action("sess-other", requester, "ren_files", {"slug": slug_b})
+    ws.bridge.open(other_action["id"])
+    with pytest.raises(SkillProposalError, match="tool"):
+        store.promote_with_approval(slug_b, other_action["id"], approver, ws)
+
+    # 3. Digest mismatch: modifying draft A after request_promotion fails closed
+    draft_a_path = tmp_path / "wren" / "skill-proposals" / slug_a / "SKILL.md"
+    original_a = draft_a_path.read_text(encoding="utf-8")
+    draft_a_path.write_text(original_a + "\n# tampered\n", encoding="utf-8")
+    with pytest.raises(SkillProposalError, match="digest"):
+        store.promote_with_approval(slug_a, aid_a, approver, ws)
+    # Restore original draft A
+    draft_a_path.write_text(original_a, encoding="utf-8")
+
+    # 4. Successful promotion consumes the approval and completes the action
+    promoted = store.promote_with_approval(slug_a, aid_a, approver, ws, reason="verified")
+    assert promoted["status"] == "active"
+    action_row = ledger.get_action(aid_a, requester)
+    assert action_row["status"] == "completed"
+    approval_row = ledger._conn.execute(
+        "SELECT * FROM approvals WHERE action_id=? ORDER BY approval_version DESC LIMIT 1",
+        (aid_a,),
+    ).fetchone()
+    assert approval_row is not None and approval_row["status"] == "consumed"
+
+    # 5. Replay: re-using the same action_id fails closed
+    store.propose_from_action("act-a2", "Skill Alpha", _steps(3))
+    with pytest.raises(SkillProposalError, match="consumed|already"):
+        store.promote_with_approval(slug_a, aid_a, approver, ws)

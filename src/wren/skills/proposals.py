@@ -7,6 +7,8 @@ This module NEVER reads or writes the fleet shared skill store (``agents/shared/
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -174,17 +176,22 @@ class SkillProposalStore:
         draft_path = self._safe_child(self.proposals_dir, clean_slug)
         if not draft_path.is_file():
             raise SkillProposalError(f"Draft skill '{clean_slug}' not found")
+        draft_digest = hashlib.sha256(draft_path.read_bytes()).hexdigest()
         session_id = uuid.uuid4().hex
         workspace.begin(session_id, requester, None)
         action, _ = workspace.ledger.reserve_action(
             session_id,
             requester,
             "ren_skill_promote",
-            {"slug": clean_slug},
+            {"slug": clean_slug, "draft_digest": draft_digest},
         )
         approval = workspace.bridge.open(
             action["id"],
-            expected_postcondition={"type": "skill_promoted", "slug": clean_slug},
+            expected_postcondition={
+                "type": "skill_promoted",
+                "slug": clean_slug,
+                "draft_digest": draft_digest,
+            },
         )
         append_audit_entry(
             "skill.promote_request",
@@ -213,9 +220,50 @@ class SkillProposalStore:
         draft_path = self._safe_child(self.proposals_dir, clean_slug)
         if not draft_path.is_file():
             raise SkillProposalError(f"Draft skill '{clean_slug}' not found")
+        with workspace.ledger._lock:
+            action_row = workspace.ledger._conn.execute(
+                "SELECT * FROM actions WHERE id=?", (action_id,)
+            ).fetchone()
+            latest_approval = workspace.ledger._conn.execute(
+                "SELECT * FROM approvals WHERE action_id=? ORDER BY approval_version DESC LIMIT 1",
+                (action_id,),
+            ).fetchone()
+        if action_row is None:
+            raise SkillProposalError(f"Promotion action '{action_id}' not found")
+        if action_row["tool"] != "ren_skill_promote":
+            raise SkillProposalError(
+                f"Promotion action tool mismatch: expected 'ren_skill_promote', got {action_row['tool']!r}"
+            )
+        semantic_args = json.loads(action_row["semantic_args_json"] or "{}")
+        if semantic_args.get("slug") != clean_slug:
+            raise SkillProposalError(
+                f"Promotion action slug mismatch: expected {clean_slug!r}, got {semantic_args.get('slug')!r}"
+            )
+        if action_row["status"] == "completed" or (
+            latest_approval is not None and latest_approval["status"] == "consumed"
+        ):
+            raise SkillProposalError("Promotion approval already consumed")
+        current_digest = hashlib.sha256(draft_path.read_bytes()).hexdigest()
+        expected_digest = semantic_args.get("draft_digest")
+        if expected_digest and current_digest != expected_digest:
+            raise SkillProposalError("Promotion draft digest mismatch")
         resolved = workspace.bridge.resolve(action_id, True, approver, reason=reason)
         if resolved.get("status") != "approved":
             raise SkillProposalError(f"Promotion approval is {resolved.get('status')}")
+        owner_principal = {
+            "principal_id": action_row["principal_id"],
+            "installation_id": action_row["installation_id"],
+            "name": "requester",
+            "scopes": ["approve"],
+        }
+        _, claimed = workspace.ledger.claim_approved(
+            action_id,
+            owner_principal,
+            tool="ren_skill_promote",
+            args=semantic_args,
+        )
+        if not claimed:
+            raise SkillProposalError("Promotion approval already consumed or could not be claimed")
         active_path = self._safe_child(self.active_dir, clean_slug)
         raw = draft_path.read_text(encoding="utf-8")
         promoted_body = re.sub(
@@ -236,6 +284,10 @@ class SkillProposalStore:
             except OSError:
                 pass
             self._index_active(clean_slug, title, promoted_body)
+        workspace.ledger.complete(
+            action_id,
+            {"slug": clean_slug, "status": "active", "draft_digest": current_digest},
+        )
         append_audit_entry(
             "skill.promote",
             principal_id=approver.get("principal_id") or "anonymous",
