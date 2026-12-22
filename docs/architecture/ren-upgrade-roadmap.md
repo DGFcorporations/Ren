@@ -134,3 +134,13 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - **`2A`:** Telegram-only gateway (**S7**, default OFF).
 - **`3A`:** Antigravity implements, Devin reviews, `qoder-cli` gates (PAX shadow).
 - **Final Approval Gate:** Press **Proceed** (or reply `1A`) to flip status to `APPROVED` and begin **S1 (Trace Wiring)**.
+
+## Deterministic ML & Cost
+
+- Baseline: unmeasured — slice completion, test pass rate, and reviewer minutes; no model cost in this contract.
+- ML seam: None — encryption, pairing, trace, and slice gates are deterministic security invariants; ML must not enter the security path. Reopen only for non-security triage with labels and a separate approved contract.
+- Determinism: fixed slice gates, crypto parameters, and deterministic test checks; no learned model.
+- Data & eval: not applicable (no model; keys and envelopes are never features or logs).
+- Cost target & measurement: no LLM cost added; quality = slice tests and independent gate pass.
+- Fallback: any failed invariant or test blocks the slice; hard security/owner gates stay first.
+- Status: off (no ML active in this roadmap).
