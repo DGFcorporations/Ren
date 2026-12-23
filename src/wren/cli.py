@@ -275,7 +275,7 @@ def _start_hotkey_listener(controller: WrenController) -> None:
         print(f"Quit hotkey: tap {q_names} (override with {QUIT_HOTKEY_ENV})")
 
 
-def main():
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Wren: Local Voice & Text Assistant")
     parser.add_argument("--host", default="0.0.0.0", help="Host interface (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="Port (default: 8765)")
@@ -292,7 +292,23 @@ def main():
         action="store_true",
         help="Launch as native frameless RGBA floating plasma orb",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--enable-telegram-gateway",
+        action="store_true",
+        default=False,
+        help="Enable opt-in Telegram read/handoff-only gateway (default: OFF)",
+    )
+    parser.add_argument(
+        "--enable-scheduler",
+        action="store_true",
+        default=False,
+        help="Enable opt-in local read/handoff-only scheduler (default: OFF)",
+    )
+    return parser
+
+
+def main():
+    args = build_arg_parser().parse_args()
     token, retired = resolve_auth_token(args.token, persist=True)
     ips = get_network_ips()
 
