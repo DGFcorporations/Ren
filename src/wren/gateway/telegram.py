@@ -139,6 +139,8 @@ class TelegramGateway:
 
     def poll_once(self, timeout_s: int = 1) -> int:
         """Fetch and handle one batch of Telegram updates."""
+        if not self.enabled:
+            return 0
         try:
             resp = self._api_call(
                 "getUpdates",

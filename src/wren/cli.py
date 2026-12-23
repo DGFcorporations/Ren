@@ -307,6 +307,78 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def start_optional_runtime_services(args, controller, stop_event=None):
+    """Opt-in runtime wiring for S7 TelegramGateway and LocalScheduler (default OFF)."""
+    enable_tg = bool(getattr(args, "enable_telegram_gateway", False))
+    enable_sched = bool(getattr(args, "enable_scheduler", False))
+    if not enable_tg and not enable_sched:
+        return {"telegram_gateway": None, "scheduler": None, "threads": []}
+
+    stop_ev = stop_event or threading.Event()
+    threads = []
+    telegram_gateway = None
+    scheduler = None
+
+    def _status_fn():
+        if hasattr(controller, "get_status"):
+            return controller.get_status()
+        return {"status": "ok"}
+
+    def _converse_fn(text: str):
+        if hasattr(controller, "converse"):
+            return controller.converse(text)
+        return "Converse handler is not configured."
+
+    if enable_tg:
+        from wren.gateway.telegram import TelegramGateway
+
+        telegram_gateway = TelegramGateway(
+            enabled=True,
+            allowed_chat_ids=[],
+            memory=getattr(controller, "memory", None),
+            status_fn=_status_fn,
+            converse_fn=_converse_fn,
+        )
+
+        def _tg_loop():
+            while not stop_ev.is_set():
+                try:
+                    telegram_gateway.poll_once(timeout_s=1)
+                except Exception:
+                    pass
+                stop_ev.wait(1.0)
+
+        t = threading.Thread(target=_tg_loop, name="wren-telegram-gateway", daemon=True)
+        t.start()
+        threads.append(t)
+
+    if enable_sched:
+        from wren.gateway.scheduler import LocalScheduler
+
+        scheduler = LocalScheduler(
+            enabled=True,
+            status_fn=_status_fn,
+        )
+
+        def _sched_loop():
+            while not stop_ev.is_set():
+                try:
+                    scheduler.tick()
+                except Exception:
+                    pass
+                stop_ev.wait(5.0)
+
+        t = threading.Thread(target=_sched_loop, name="wren-local-scheduler", daemon=True)
+        t.start()
+        threads.append(t)
+
+    return {
+        "telegram_gateway": telegram_gateway,
+        "scheduler": scheduler,
+        "threads": threads,
+    }
+
+
 def main():
     args = build_arg_parser().parse_args()
     token, retired = resolve_auth_token(args.token, persist=True)
@@ -326,6 +398,7 @@ def main():
 
     controller = WrenController(stt_provider=args.stt, model=args.model)
     controller.start_hands_free_capture()
+    start_optional_runtime_services(args, controller)
 
     if args.native:
         connect_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host

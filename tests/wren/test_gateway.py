@@ -75,6 +75,7 @@ def test_telegram_allowlist_read_only_handoff_and_error_queuing(tmp_path, monkey
         raise AssertionError(f"unexpected url: {url}")
 
     gw = TelegramGateway(
+        enabled=True,
         allowed_chat_ids={12345},
         memory=mem,
         status_fn=lambda: {"state": "idle"},
@@ -153,7 +154,8 @@ def test_local_scheduler_allows_only_read_or_handoff_jobs(tmp_path, monkeypatch)
     with pytest.raises(SchedulerError):
         sched.validate_job({"id": "x", "interval_s": 10, "action": "ren_browser", "args": {}})
 
-    # tick() executes allowed jobs and skips/rejects disallowed jobs
+    # tick() executes allowed jobs and skips/rejects disallowed jobs when enabled
+    sched.enabled = True
     results = sched.tick(now=1000.0)
     by_id = {r["id"]: r for r in results}
     assert by_id["j-status"]["ok"] is True
@@ -177,3 +179,132 @@ def test_cli_gateway_and_scheduler_default_off():
     )
     assert enabled.enable_telegram_gateway is True
     assert enabled.enable_scheduler is True
+
+
+def test_disabled_gateway_poll_once_performs_zero_transport_or_secret_calls():
+    from wren.gateway.telegram import TelegramGateway
+    transport_calls = []
+    secret_calls = []
+
+    def transport(url, payload, timeout_s):
+        transport_calls.append((url, payload, timeout_s))
+        return {"ok": True, "result": []}
+
+    def secret_store(name):
+        secret_calls.append(name)
+        return "tok"
+
+    gw = TelegramGateway(
+        enabled=False,
+        allowed_chat_ids=[],
+        memory=None,
+        transport=transport,
+        secret_store=secret_store,
+    )
+    assert gw.poll_once() == 0
+    assert transport_calls == []
+    assert secret_calls == []
+
+
+def test_enabled_gateway_poll_once_uses_configured_transport(tmp_path, monkeypatch):
+    from wren.gateway.telegram import TelegramGateway
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    SealedSecretStore().set_secret(
+        "telegram_bot_token", "tok-123", "https://api.telegram.org"
+    )
+    transport_calls = []
+
+    def transport(method: str, url: str, payload: dict) -> dict:
+        transport_calls.append((method, url, payload))
+        return {"ok": True, "result": []}
+
+    gw = TelegramGateway(
+        enabled=True,
+        allowed_chat_ids=[],
+        memory=None,
+        transport=transport,
+    )
+    assert gw.poll_once() == 0
+    assert len(transport_calls) == 1
+    assert transport_calls[0][1].startswith("https://api.telegram.org/bot")
+
+
+def test_disabled_scheduler_tick_performs_zero_job_executions_or_file_reads(tmp_path):
+    import json
+    from wren.gateway.scheduler import LocalScheduler
+    sched_path = tmp_path / "schedules.json"
+    sched_path.write_text(
+        json.dumps([{"id": "j1", "action": "status", "interval_s": 1}]),
+        encoding="utf-8",
+    )
+    status_calls = []
+    sched = LocalScheduler(
+        enabled=False,
+        schedules_path=sched_path,
+        status_fn=lambda: status_calls.append(1) or {"ok": True},
+    )
+    original_load = sched.load_jobs
+    load_calls = []
+    sched.load_jobs = lambda: load_calls.append(1) or original_load()
+
+    assert sched.tick(now=100.0) == []
+    assert load_calls == []
+    assert status_calls == []
+
+
+def test_enabled_scheduler_tick_runs_only_allowlisted_jobs(tmp_path):
+    import json
+    from wren.gateway.scheduler import LocalScheduler
+    sched_path = tmp_path / "schedules.json"
+    sched_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "jobs": [
+                    {"id": "j1", "action": "ren_status", "interval_s": 60, "args": {}},
+                    {"id": "j2", "action": "delete_everything", "interval_s": 60, "args": {}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sched = LocalScheduler(
+        enabled=True,
+        schedules_path=sched_path,
+        status_fn=lambda: {"status": "ok"},
+    )
+    results = sched.tick(now=100.0)
+    assert len(results) == 2
+    by_id = {r["id"]: r for r in results}
+    assert by_id["j1"]["ok"] is True
+    assert by_id["j2"]["ok"] is False
+
+
+def test_cli_optional_runtime_services_wiring_respects_flags():
+    import threading
+    from types import SimpleNamespace
+    from wren.cli import start_optional_runtime_services
+
+    controller = SimpleNamespace(
+        get_status=lambda: {"ok": True},
+        converse=lambda text: f"echo:{text}",
+    )
+
+    off_args = SimpleNamespace(enable_telegram_gateway=False, enable_scheduler=False)
+    off_res = start_optional_runtime_services(off_args, controller)
+    assert off_res["telegram_gateway"] is None
+    assert off_res["scheduler"] is None
+    assert off_res["threads"] == []
+
+    stop_ev = threading.Event()
+    stop_ev.set()
+    on_args = SimpleNamespace(enable_telegram_gateway=True, enable_scheduler=True)
+    on_res = start_optional_runtime_services(on_args, controller, stop_event=stop_ev)
+    assert on_res["telegram_gateway"] is not None
+    assert on_res["telegram_gateway"].enabled is True
+    assert on_res["scheduler"] is not None
+    assert on_res["scheduler"].enabled is True
+    assert len(on_res["threads"]) == 2
+    for t in on_res["threads"]:
+        t.join(timeout=1.0)

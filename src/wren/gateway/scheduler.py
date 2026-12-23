@@ -97,6 +97,8 @@ class LocalScheduler:
         raise SchedulerError(f"Scheduled action '{action}' is not allowed")
 
     def tick(self, now: float | None = None) -> list[dict]:
+        if not self.enabled:
+            return []
         ts = time.time() if now is None else float(now)
         results: list[dict] = []
         for raw_job in self.load_jobs():
