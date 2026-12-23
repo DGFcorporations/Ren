@@ -127,7 +127,7 @@ Each slice runs as its own TDD loop, own atomic commit, Devin review, and `qoder
 - **Automated Verification Commands:** `pytest -q tests/wren` (capture `PIPESTATUS[0]`, no `timeout` wrapper due to pre-existing interpreter exit teardown) and `ruff check src tests`.
 - **Android Build Verification (S4):** Debug APK verified locally with `./gradlew assembleDebug` (Android SDK present; AGP 8.5.0, Kotlin 2.0.0, compileSdk 34; one pre-existing deprecation warning in `WrenAccessibilityService.kt`). GitHub Actions (`.github/workflows/android-apk.yml`) builds the APK in CI. Python↔wire-format crypto contract tests run locally under `pytest`.
 - **Review & Gate (`3A`):** Antigravity implements · Devin reviews · `qoder-cli` gates (PAX shadow).
-- **Status:** `APPROVED` (`2026-12-20`, owner: `1A`) · S1–S7 implemented locally; S8 pending.
+- **Status:** `IMPLEMENTED` (`2026-12-23`, owner: `1A`) · S1–S8 implemented (S1–S6 on origin; S7–S8 local awaiting review/gate).
 - **Branch / Baseline:** `pilot/voice-memory-browser` (`331 passed`)
 
 ## 8. Locked Owner Decisions (`2026-12-20`)

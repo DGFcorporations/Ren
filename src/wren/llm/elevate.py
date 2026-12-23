@@ -5,8 +5,38 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
+
+MAX_PERSONA_TONE_CHARS = 400
+
+
+def _default_persona_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "wren" / "persona.json"
+
+
+def load_talk_persona_clause(path: Path | None = None) -> str:
+    """Load optional static tone clause for talk/brainstorm modes only.
+
+    Fails closed to an empty string when missing, disabled, malformed, or blank.
+    NEVER used by agent, revise, elevate, approval, or security paths.
+    """
+    target = Path(path) if path is not None else _default_persona_path()
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(payload, dict) or payload.get("enabled") is not True:
+        return ""
+    tone = payload.get("tone")
+    if not isinstance(tone, str):
+        return ""
+    cleaned = tone.strip()[:MAX_PERSONA_TONE_CHARS]
+    if not cleaned:
+        return ""
+    return f"\n\nOPTIONAL CONVERSATIONAL TONE:\n{cleaned}"
 
 SYSTEM_ELEVATE_PROMPT = """You are Wren's Prompt & Text Elevation Engine.
 Your task is to polish, clean up, and articulate the user's spoken or raw text into clear, professional text.
@@ -206,7 +236,7 @@ class PromptElevator:
             system_prompt = SYSTEM_AGENT_PROMPT
             user_content = f"RAW SPOKEN DIRECTIVE:\n{raw_text}"
         elif mode == "brainstorm":
-            system_prompt = SYSTEM_BRAINSTORM_PROMPT
+            system_prompt = SYSTEM_BRAINSTORM_PROMPT + load_talk_persona_clause()
             user_content = f"CONCEPT / IDEA:\n{raw_text}"
             temperature = 0.4
         else:
@@ -262,7 +292,8 @@ class PromptElevator:
         history: list[dict] | None = None,
     ) -> ElevationResult:
         """Live orb reply. Falls back to a local sentence if no model is up."""
-        messages: list[dict] = [{"role": "system", "content": SYSTEM_TALK_PROMPT}]
+        system_prompt = SYSTEM_TALK_PROMPT + load_talk_persona_clause()
+        messages: list[dict] = [{"role": "system", "content": system_prompt}]
         if screen_note:
             messages.append({"role": "system", "content": f"SCREEN NOTE:\n{screen_note[:1500]}"})
         for turn in (history or [])[-8:]:
@@ -307,7 +338,8 @@ class PromptElevator:
         Stream talk-mode reply deltas via SSE so TTS starts on sentence 1.
         Falls back cleanly to non-streaming converse() if streaming is unsupported or offline.
         """
-        messages: list[dict] = [{"role": "system", "content": SYSTEM_TALK_PROMPT}]
+        system_prompt = SYSTEM_TALK_PROMPT + load_talk_persona_clause()
+        messages: list[dict] = [{"role": "system", "content": system_prompt}]
         if screen_note:
             messages.append({"role": "system", "content": f"SCREEN NOTE:\n{screen_note[:1500]}"})
         for turn in (history or [])[-8:]:
