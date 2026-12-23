@@ -1,6 +1,7 @@
 """Wren command-line launcher, global hotkeys, and floating plasma orb runner."""
 import argparse
 import os
+import re
 import subprocess
 import threading
 import time
@@ -299,12 +300,92 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Enable opt-in Telegram read/handoff-only gateway (default: OFF)",
     )
     parser.add_argument(
+        "--telegram-allowed-chat-ids",
+        default=None,
+        help="Comma-separated Telegram chat IDs allowed to interact with the gateway "
+        "(default: WREN_TELEGRAM_ALLOWED_CHAT_IDS env var; empty fails closed)",
+    )
+    parser.add_argument(
         "--enable-scheduler",
         action="store_true",
         default=False,
         help="Enable opt-in local read/handoff-only scheduler (default: OFF)",
     )
     return parser
+
+
+_TELEGRAM_MUTATION_INTENT_RE = re.compile(
+    r"\b("
+    r"remember\s+that|forget\s+that|save\s+(?:to\s+)?memory|store\s+(?:in\s+)?memory"
+    r"|clipboard|paste\s+|approve\s+|reject\s+|run\s+command|execute\s+|shell\s+|bash\s+"
+    r"|open\s+browser|navigate\s+to|click\s+|delete\s+|remove\s+file|write\s+file|edit\s+file"
+    r"|ask\s+\w+\s+to\s+"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def parse_allowed_chat_ids(raw: str | None) -> set[int]:
+    """Parse comma-separated Telegram chat IDs; empty/unset fails closed to set()."""
+    if raw is None:
+        return set()
+    text = str(raw).strip()
+    if not text:
+        return set()
+    ids: set[int] = set()
+    for part in text.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        try:
+            ids.add(int(item))
+        except ValueError as exc:
+            raise ValueError(f"Invalid Telegram chat ID in allowlist: {item!r}") from exc
+    return ids
+
+
+def build_readonly_converse_fn(controller):
+    """Build a read-only Telegram converse adapter that never triggers mutations."""
+
+    def _converse_readonly(text: str) -> str:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return ""
+        if _TELEGRAM_MUTATION_INTENT_RE.search(cleaned):
+            return (
+                "Read-only gateway: cannot modify memory, clipboard, or execute actions. "
+                "Use /status or /handoff <task>."
+            )
+        elevator = getattr(controller, "elevator", None)
+        if elevator is None or not callable(getattr(elevator, "converse", None)):
+            return "Converse handler is not configured for read-only gateway access."
+
+        notes: list[str] = []
+        memory = getattr(controller, "memory", None)
+        if memory is not None:
+            try:
+                hits = memory.recall(cleaned, limit=3)
+                if hits:
+                    notes.append(
+                        "MEMORY (facts Ren has stored):\n"
+                        + "\n".join(f"- {h['key']}: {h['value']}" for h in hits)
+                    )
+                online = memory.agents(fresh_s=600)
+                if online:
+                    notes.append(
+                        "Connected agents: "
+                        + ", ".join(
+                            f"{a['name']} ({', '.join(a['capabilities']) or 'general'}, "
+                            f"{int(a['age_s'])}s ago)"
+                            for a in online
+                        )
+                    )
+            except Exception:
+                pass
+        result = elevator.converse(cleaned, screen_note="\n".join(notes), history=[])
+        return str(result.elevated_text).strip()
+
+    return _converse_readonly
 
 
 def start_optional_runtime_services(args, controller, stop_event=None):
@@ -318,24 +399,29 @@ def start_optional_runtime_services(args, controller, stop_event=None):
     threads = []
     telegram_gateway = None
     scheduler = None
+    memory = getattr(controller, "memory", None)
 
     def _status_fn():
+        if hasattr(controller, "status_dict"):
+            return controller.status_dict(mcp_http_mounted=False)
         if hasattr(controller, "get_status"):
             return controller.get_status()
         return {"status": "ok"}
 
-    def _converse_fn(text: str):
-        if hasattr(controller, "converse"):
-            return controller.converse(text)
-        return "Converse handler is not configured."
+    _converse_fn = build_readonly_converse_fn(controller)
 
     if enable_tg:
         from wren.gateway.telegram import TelegramGateway
 
+        raw_allowlist = getattr(args, "telegram_allowed_chat_ids", None)
+        if raw_allowlist is None:
+            raw_allowlist = os.environ.get("WREN_TELEGRAM_ALLOWED_CHAT_IDS", "")
+        allowed_chat_ids = parse_allowed_chat_ids(raw_allowlist)
+
         telegram_gateway = TelegramGateway(
             enabled=True,
-            allowed_chat_ids=[],
-            memory=getattr(controller, "memory", None),
+            allowed_chat_ids=allowed_chat_ids,
+            memory=memory,
             status_fn=_status_fn,
             converse_fn=_converse_fn,
         )
@@ -357,6 +443,7 @@ def start_optional_runtime_services(args, controller, stop_event=None):
 
         scheduler = LocalScheduler(
             enabled=True,
+            memory=memory,
             status_fn=_status_fn,
         )
 

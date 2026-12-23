@@ -91,11 +91,15 @@ class TelegramGateway:
             raise GatewayError("Telegram bot token unavailable in sealed secret store") from exc
 
     def _api_call(self, method_name: str, payload: dict) -> dict:
+        if not self.enabled:
+            raise GatewayError("Telegram gateway is disabled")
         token = self._bot_token()
         url = f"{self.api_base}/bot{token}/{method_name}"
         return self._transport("POST", url, payload)
 
     def send_message(self, chat_id: int, text: str) -> bool:
+        if not self.enabled:
+            return False
         cid = int(chat_id)
         if cid not in self.allowed_chat_ids:
             return False

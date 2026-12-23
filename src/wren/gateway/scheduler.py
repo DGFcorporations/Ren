@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from collections.abc import Callable
@@ -52,13 +53,19 @@ class LocalScheduler:
             raise SchedulerError("Scheduled job must be an object")
         job_id = str(job.get("id") or "").strip()
         action = str(job.get("action") or "").strip()
-        interval_s = float(job.get("interval_s") or 0)
+        raw_interval = job.get("interval_s")
+        try:
+            interval_s = float(raw_interval) if raw_interval not in (None, "") else 0.0
+        except (TypeError, ValueError) as exc:
+            raise SchedulerError(
+                f"Scheduled job interval_s must be numeric: {raw_interval!r}"
+            ) from exc
         args = job.get("args") if isinstance(job.get("args"), dict) else {}
         if not job_id:
             raise SchedulerError("Scheduled job requires an id")
         if action not in ALLOWED_SCHEDULER_ACTIONS:
             raise SchedulerError(f"Scheduled action '{action}' is not allowed")
-        if interval_s <= 0:
+        if not math.isfinite(interval_s) or interval_s <= 0:
             raise SchedulerError("Scheduled job interval_s must be positive")
         return {"id": job_id, "action": action, "interval_s": interval_s, "args": args}
 
@@ -102,7 +109,7 @@ class LocalScheduler:
         ts = time.time() if now is None else float(now)
         results: list[dict] = []
         for raw_job in self.load_jobs():
-            job_id = str((raw_job or {}).get("id") or "unknown")
+            job_id = str(raw_job.get("id") or "unknown") if isinstance(raw_job, dict) else "unknown"
             try:
                 job = self.validate_job(raw_job)
             except SchedulerError as exc:
