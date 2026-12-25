@@ -6,6 +6,14 @@ from wren.core.controller import WrenController
 from wren.files.ingest import UnifiedFileIngest
 from wren.ui.orb_preview import create_app
 
+LOOPBACK_ORIGIN = "http://127.0.0.1"
+
+
+@pytest.fixture(autouse=True)
+def isolated_identity_store(tmp_path, monkeypatch):
+    monkeypatch.delenv("WREN_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
 
 @pytest.fixture
 def temp_roots(tmp_path):
@@ -30,7 +38,20 @@ def test_client(temp_roots):
         cloud_roots=[str(cloud_dir)],
     )
     app = create_app(controller)
-    return TestClient(app)
+    client = TestClient(app, base_url=LOOPBACK_ORIGIN, headers={"origin": LOOPBACK_ORIGIN})
+    client.get("/")
+    return client
+
+
+def test_files_api_is_not_an_anonymous_file_oracle(temp_roots):
+    local_dir, cloud_dir = temp_roots
+    controller = WrenController(stt_provider="mock")
+    controller.file_ingest = UnifiedFileIngest(local_roots=[str(local_dir)], cloud_roots=[str(cloud_dir)])
+    anonymous = TestClient(create_app(controller), base_url=LOOPBACK_ORIGIN)
+    assert anonymous.get("/api/files/roots").status_code == 401
+    assert anonymous.get("/api/files/search?q=brief").status_code == 401
+    read = anonymous.post("/api/files/read", json={"file_path": str(local_dir / "project_brief.md")})
+    assert read.status_code == 401
 
 
 def test_api_files_roots(test_client, temp_roots):

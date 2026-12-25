@@ -69,24 +69,18 @@ class WrenAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Safely pastes or sets text into the currently focused input field.
-     * pasteText is the name the orb calls; both go through the same confirmed path.
-     */
+    /** Apply confirmed text to the focused input without a clipboard fallback. */
     fun pasteText(text: String): Boolean = pasteTextIntoActive(text)
 
     fun pasteTextIntoActive(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
 
-        // Try ACTION_SET_TEXT first
         val args = Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        val success = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (!success) {
-            // Fallback to ACTION_PASTE
-            return focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        }
-        return true
+        return focused.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            args
+        )
     }
 }

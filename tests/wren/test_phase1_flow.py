@@ -23,8 +23,10 @@ def mock_target():
 def test_full_dictate_elevate_copy_paste_flow(mock_target):
     controller = WrenController(stt_provider="mock", model="auto")
     
-    # Target window is active (e.g. gedit)
-    with patch.object(controller.targets, "get_active_target", return_value=mock_target):
+    # Target window is active (e.g. gedit). Patch audio.start so the test never
+    # spawns a real parec capture / native VAD thread that outlives the test run.
+    with patch.object(controller.targets, "get_active_target", return_value=mock_target), \
+         patch.object(controller.audio, "start"):
         # 1. Start push-to-talk
         controller.start_listening()
         assert controller.state == WrenState.LISTENING
@@ -105,3 +107,69 @@ def test_target_hijack_aborts_paste(mock_target):
     with patch.object(controller.targets, "get_active_target", return_value=hijacked_target):
         with pytest.raises(Exception, match="Active window changed|Target mismatch"):
             controller.paste_current_draft()
+
+
+def test_paste_proceeds_when_ren_widget_holds_focus(mock_target):
+    """Clicking Paste inside the Ren orb must not abort: the remembered
+    external target is activated and pasted into, not the widget itself."""
+    controller = WrenController(stt_provider="mock", model="auto")
+    controller.active_target = mock_target
+
+    u = controller.buffer.record_utterance("some text")
+    controller.buffer.create_draft_from_utterance(u.id, "some text")
+    controller.state_machine.transition(WrenState.LISTENING)
+    controller.state_machine.transition(WrenState.PROCESSING)
+    controller.state_machine.transition(WrenState.DRAFT_READY)
+
+    self_win = TargetWindow(
+        window_id="99999",
+        wm_class="WebKit",
+        title="Wren Assistant",
+        pid=1,
+        target_hash="hash-self",
+        is_terminal=False,
+        is_self=True,
+    )
+
+    with patch.object(controller.targets, "get_active_target", return_value=self_win), \
+         patch.object(controller.targets, "paste_into_target",
+                      return_value={"status": "pasted"}) as mock_paste, \
+         patch.object(controller.clipboard, "write", return_value="hash"), \
+         patch.object(controller.clipboard, "safe_restore", return_value=True):
+        receipt = controller.paste_current_draft()
+        assert receipt.outcome == "done"
+        mock_paste.assert_called_once_with(mock_target)
+        assert controller.state == WrenState.IDLE
+
+
+def test_consecutive_dictations_from_draft_ready_and_clipboard_written(mock_target):
+    """Regression for 16:34:19 journalctl crash: starting a second dictation
+    while in DRAFT_READY or CLIPBOARD_WRITTEN or ERROR must succeed."""
+    controller = WrenController(stt_provider="mock", model="auto")
+    with patch.object(controller.targets, "get_active_target", return_value=mock_target), \
+         patch.object(controller.audio, "start"), \
+         patch.object(controller.audio, "stop", return_value=b"RIFF\x00\x00\x00\x00WAVE"):
+        controller.start_listening()
+        controller.stop_listening()
+        assert controller.state == WrenState.DRAFT_READY
+
+        # Second dictation directly from DRAFT_READY must not raise StateTransitionError
+        controller.start_listening()
+        assert controller.state == WrenState.LISTENING
+        controller.stop_listening()
+        assert controller.state == WrenState.DRAFT_READY
+
+        # Dictation from CLIPBOARD_WRITTEN must also work
+        with patch.object(controller.clipboard, "write", return_value="h"):
+            controller.copy_current_draft()
+            assert controller.state == WrenState.CLIPBOARD_WRITTEN
+        controller.start_listening()
+        assert controller.state == WrenState.LISTENING
+        controller.cancel()
+
+        # Dictation recovery from ERROR must also work
+        controller.state_machine.error("transient")
+        assert controller.state == WrenState.ERROR
+        controller.start_listening()
+        assert controller.state == WrenState.LISTENING
+        controller.cancel()

@@ -18,3 +18,4 @@ test-artifacts/
 .streamlit/secrets.toml
 .streamlit/credentials.toml
 *.log
+_agent-scratch/

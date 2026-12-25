@@ -61,3 +61,12 @@ Other requirements:
 - Runtime.close checks process-monitor cleanup states, not only raised exceptions; unresolved cleanup propagates to a nonzero CLI result.
 - Bridge thread-start failure closes/reset the socket without calling shutdown on a never-started server.
 - Captured output is never interpolated into HTML; the dark log pane uses constant CSS only.
+
+## Deterministic ML & Cost
+- Baseline: unmeasured — monitor CPU/write overhead, missed-event rate, and stdout truncation incidents.
+- ML seam: None — deterministic line filtering, bounded rotation, and fixed status fields are sufficient because the monitor only observes local stdout; reopen only if classification of monitor events is proposed with human-labelled samples.
+- Determinism: Fixed deterministic rules, ordered inputs, explicit tie-break, and versioned rule inputs; no model or learned parameter in this path.
+- Data & eval: Not applicable (no model, no labels); any future seam follows the fleet policy with human labels only, frozen split hash, shadow mode, 95% Wilson interval + n.
+- Cost target & measurement: No new LLM cost; measure observer overhead and missed events per 1,000 lines; abort on interference with the monitored process.
+- Fallback: Write raw bounded output and keep the existing monitor path; never block the child process.
+- Status: off (no ML active in this contract).

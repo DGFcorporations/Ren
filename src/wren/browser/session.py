@@ -42,7 +42,9 @@ class BrowserController:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
-            raise BrowserError("Playwright is not installed. Run: python -m playwright install chromium") from exc
+            raise BrowserError(
+                "Playwright is not installed. Run: python -m playwright install chromium"
+            ) from exc
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=False)
@@ -124,6 +126,13 @@ class BrowserController:
                     page.mouse.click(float(args.get("x") or 0), float(args.get("y") or 0))
             elif op == "type":
                 text = str(args.get("text") or "")
+                if "{{secret:" in text:
+                    from wren.core.secrets import SealedSecretStore, SecretStoreError
+
+                    try:
+                        text = SealedSecretStore().resolve_placeholders(text, page.url)
+                    except SecretStoreError as exc:
+                        raise BrowserError(str(exc)) from exc
                 if selector:
                     page.fill(selector, text, timeout=8000)
                 else:
@@ -133,7 +142,14 @@ class BrowserController:
             url = page.url
             title = page.title()
         self._pending.pop(approval_id, None)
-        return {"type": "browser_done", "op": op, "url": url, "title": title, "committed": True, "headed": self._headed}
+        return {
+            "type": "browser_done",
+            "op": op,
+            "url": url,
+            "title": title,
+            "committed": True,
+            "headed": self._headed,
+        }
 
     def act(
         self,

@@ -24,11 +24,18 @@ FORBIDDEN_PATTERNS = {
     "g",
 }
 
-DEFAULT_LINUX_LOCAL_ROOT = "/home/chandler/Dev"
-DEFAULT_LINUX_CLOUD_ROOT = "/home/chandler/Dev/g/My Drive"
+DEFAULT_LINUX_LOCAL_ROOT = str(Path.home() / "Dev")
+DEFAULT_LINUX_CLOUD_ROOT = str(Path.home() / "g" / "My Drive")
 
 DEFAULT_WIN_LOCAL_ROOT = r"C:\Dev"
 DEFAULT_WIN_CLOUD_ROOT = r"G:\My Drive"
+
+
+def _env_roots(name: str) -> list[str] | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    return [part for part in raw.split(os.pathsep) if part.strip()]
 
 
 class UnifiedFileIngest:
@@ -41,13 +48,23 @@ class UnifiedFileIngest:
         max_file_size_bytes: int = 500 * 1024,
     ):
         is_win = os.name == "nt"
-        if local_roots is None:
+        env_local = _env_roots("WREN_INGEST_LOCAL_ROOTS")
+        if local_roots is None and env_local is not None:
+            self.local_roots = [
+                str(Path(r).expanduser().resolve()) for r in env_local if Path(r).expanduser().exists()
+            ]
+        elif local_roots is None:
             default_local = DEFAULT_WIN_LOCAL_ROOT if is_win else DEFAULT_LINUX_LOCAL_ROOT
             self.local_roots = [default_local] if Path(default_local).exists() else []
         else:
             self.local_roots = [str(Path(r).resolve()) for r in local_roots]
 
-        if cloud_roots is None:
+        env_cloud = _env_roots("WREN_INGEST_CLOUD_ROOTS")
+        if cloud_roots is None and env_cloud is not None:
+            self.cloud_roots = [
+                str(Path(r).expanduser().resolve()) for r in env_cloud if Path(r).expanduser().exists()
+            ]
+        elif cloud_roots is None:
             default_cloud = DEFAULT_WIN_CLOUD_ROOT if is_win else DEFAULT_LINUX_CLOUD_ROOT
             self.cloud_roots = [default_cloud] if Path(default_cloud).exists() else []
         else:
