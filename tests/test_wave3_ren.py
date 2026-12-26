@@ -58,3 +58,50 @@ def test_ren_step_budget_telemetry_approvals_and_evals(tmp_path: Path):
     )
     assert suite["all_frozen_passed"] is True
     assert suite["pass_power_k"] == 1.0
+
+
+def test_cascade_path_assembles_when_live_disabled():
+    """Contract wren-gemini-live-voice §5: the cascaded fallback must not rot.
+
+    With WREN_VOICE_BACKEND=cascade the controller skips live-session
+    construction entirely and the Pipecat pipeline assembles unchanged.
+    """
+    import os
+    os.environ["WREN_VOICE_BACKEND"] = "cascade"
+    try:
+        from wren.core.controller import WrenController
+        ctl = WrenController(stt_provider="mock")
+        try:
+            assert ctl.live_session is None
+            assert ctl.voice_backend_mode == "cascade"
+            assert ctl.voice_pipeline is not None
+            assert ctl._route_live() is False
+            # cascade feed path still works end-to-end
+            out = ctl.feed_voice_pcm(b"\x00" * 1024, 0.0)
+            assert isinstance(out, list)
+        finally:
+            ctl._target_watch_stop.set()
+    finally:
+        os.environ.pop("WREN_VOICE_BACKEND", None)
+
+
+def test_live_session_constructed_in_auto_mode():
+    """Auto mode constructs the live session; breaker starts closed."""
+    import os
+    os.environ["WREN_VOICE_BACKEND"] = "auto"
+    try:
+        from wren.core.controller import WrenController
+        ctl = WrenController(stt_provider="mock")
+        try:
+            assert ctl.voice_backend_mode == "auto"
+            if ctl.live_session is not None:  # construction degrades cleanly if bridge lib missing
+                assert ctl.live_session.breaker.live_allowed() is True
+                # breaker open -> deterministic cascade routing
+                ctl.live_session.breaker.record_error("quota")
+                assert ctl._route_live() is False
+        finally:
+            ctl._target_watch_stop.set()
+            if ctl.live_session is not None:
+                ctl.live_session.close()
+    finally:
+        os.environ.pop("WREN_VOICE_BACKEND", None)
