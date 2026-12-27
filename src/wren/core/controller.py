@@ -19,7 +19,6 @@ from wren.memory.store import MemoryStore
 from wren.screen.inspector import ScreenContext, ScreenInspector
 from wren.stt.correct import apply_corrections, load_corrections
 from wren.stt.engine import BaseSTT, CloudHybridSTT, FasterWhisperSTT, MockSTT
-from wren.voice.frames import AudioFrame as _LiveAudioFrame, WakeFrame as _LiveWakeFrame
 from wren.targets.factory import get_target_manager
 from wren.targets.x11 import TargetMismatchError, TargetWindow
 from wren.tts.engine import NeuralTTS, TTSAudio
@@ -31,6 +30,8 @@ from wren.voice import (
     VoicePipeline,
     WakeWordProcessor,
 )
+from wren.voice.frames import AudioFrame as _LiveAudioFrame
+from wren.voice.frames import WakeFrame as _LiveWakeFrame
 
 
 class WrenController:
