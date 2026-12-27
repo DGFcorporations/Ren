@@ -676,6 +676,10 @@ FLOATING_PLASMA_ORB_HTML = """<!DOCTYPE html>
       title="Talk with Ren (Hold Alt+Space)" onclick="triggerListen('talk')">
       <span class="ricon">◉</span><span class="rlbl">TALK</span>
     </button>
+    <button class="rnode" id="node-live" style="--tx:-100px; --ty:25px;"
+      title="Gemini Live voice call (phone voice)" onclick="toggleLiveVoice()">
+      <span class="ricon">☎</span><span class="rlbl" id="lbl-live">LIVE</span>
+    </button>
     <button class="rnode" style="--tx:-82px; --ty:-61px;"
       title="Dictate to preview (Hold Ctrl+Shift)" onclick="triggerListen('dictate')">
       <span class="ricon">✦</span><span class="rlbl">DICT</span>
@@ -753,6 +757,78 @@ if (authToken) {
     }
     return originalFetch(url, opts);
   };
+}
+
+// ---- Gemini Live phone voice (owner 1B, contract wren-gemini-live-voice) ----
+// Transport: LiveKit room through the loopback bridge token relay. Wren never
+// holds credentials — the minted session JWT passes through untouched.
+// NOTE: browser mic capture needs a secure context (https or localhost) —
+// plain http on a Tailnet IP blocks getUserMedia in most browsers.
+let lkRoom = null;
+let lkActive = false;
+let lkAudioEls = [];
+
+function liveVoiceSetState(label, color) {
+  const lbl = document.getElementById('lbl-live');
+  const node = document.getElementById('node-live');
+  if (lbl) lbl.textContent = label;
+  if (node) node.style.filter = color ? `drop-shadow(0 0 8px ${color})` : '';
+}
+
+function liveVoiceTeardown() {
+  lkActive = false;
+  try { lkAudioEls.forEach(el => { el.pause(); el.remove(); }); } catch (e) {}
+  lkAudioEls = [];
+  if (lkRoom) {
+    try { lkRoom.disconnect(); } catch (e) {}
+    lkRoom = null;
+  }
+  liveVoiceSetState('LIVE', '');
+}
+
+async function liveVoiceLoadClient() {
+  if (window.LivekitClient) return;
+  await new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/assets/livekit-client.js';
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('livekit client asset failed to load'));
+    document.head.appendChild(s);
+  });
+}
+
+async function toggleLiveVoice() {
+  if (lkActive) { liveVoiceTeardown(); return; }
+  liveVoiceSetState('...', '#f59e0b');
+  try {
+    const tokResp = await fetch('/api/voice/livekit-token', { method: 'POST' });
+    const tok = await tokResp.json();
+    if (!tok || !tok.available || !tok.url || !tok.token) {
+      const reason = (tok && tok.reason) || 'voice transport unavailable';
+      console.warn('live voice unavailable:', reason);
+      liveVoiceSetState('LIVE', '');
+      return;
+    }
+    await liveVoiceLoadClient();
+    const room = new LivekitClient.Room({ adaptiveStream: true, dynacast: true });
+    lkRoom = room;
+    room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === 'audio') {
+        const el = track.attach();
+        el.autoplay = true;
+        document.body.appendChild(el);
+        lkAudioEls.push(el);
+      }
+    });
+    room.on(LivekitClient.RoomEvent.Disconnected, () => liveVoiceTeardown());
+    await room.connect(tok.url, tok.token);
+    await room.localParticipant.setMicrophoneEnabled(true);
+    lkActive = true;
+    liveVoiceSetState('END', '#22c55e');
+  } catch (err) {
+    console.warn('live voice failed:', err && err.message ? err.message : err);
+    liveVoiceTeardown();
+  }
 }
 
 // Reconcile WebKit DPI/text-scaling zoom with the native X11 input-shape rects,
@@ -1994,6 +2070,51 @@ def create_app(
             return {"status": "ok", "mode": new_mode}
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/assets/livekit-client.js")
+    def livekit_client_asset():
+        """Vendored pinned LiveKit browser client (2.15.8) — zero CDN dependency."""
+        from fastapi.responses import FileResponse
+        asset = Path(__file__).parent / "assets" / "livekit-client.umd.js"
+        if not asset.is_file():
+            raise HTTPException(status_code=404, detail="livekit client asset missing")
+        return FileResponse(asset, media_type="application/javascript")
+
+    @app.post("/api/voice/livekit-token")
+    def voice_livekit_token(request: Request):
+        """Broker a LiveKit session token through the loopback bridge relay.
+
+        Wren never holds LiveKit credentials — the minted JWT passes through
+        untouched, with only the loopback URL rewritten for the client's host.
+        """
+        try:
+            body_host = ""
+            try:
+                client_host = request.client.host if request.client else ""
+                body_host = client_host or ""
+            except Exception:
+                body_host = ""
+            from wren.voice.livekit_relay import LivekitRelay
+
+            relay = LivekitRelay()
+            # the phone reaches LiveKit on the same host it reaches Wren —
+            # use the request's target host, not the client source address
+            target_host = (request.url.hostname or "").strip()
+            out = relay.mint(room="dgf-workstation", client_host=target_host or body_host)
+            return out
+        except Exception as exc:
+            return {"ok": False, "available": False, "reason": f"relay_error:{type(exc).__name__}"}
+
+    @app.get("/api/voice/livekit-config")
+    def voice_livekit_config():
+        """Voice surface state for the phone UI — backend mode and breaker state."""
+        sess = getattr(controller, "live_session", None)
+        return {
+            "voice_backend": getattr(controller, "voice_backend_mode", "cascade"),
+            "live_session_present": sess is not None,
+            "breaker": sess.breaker.state() if sess is not None else "closed",
+            "livekit_endpoint": True,
+        }
 
     @app.get("/api/voice/config")
     def get_voice_config():

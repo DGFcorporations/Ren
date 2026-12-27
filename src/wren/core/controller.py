@@ -19,6 +19,7 @@ from wren.memory.store import MemoryStore
 from wren.screen.inspector import ScreenContext, ScreenInspector
 from wren.stt.correct import apply_corrections, load_corrections
 from wren.stt.engine import BaseSTT, CloudHybridSTT, FasterWhisperSTT, MockSTT
+from wren.voice.frames import AudioFrame as _LiveAudioFrame, WakeFrame as _LiveWakeFrame
 from wren.targets.factory import get_target_manager
 from wren.targets.x11 import TargetMismatchError, TargetWindow
 from wren.tts.engine import NeuralTTS, TTSAudio
@@ -88,6 +89,15 @@ class WrenController:
         self._listen_intent: str = "auto"
         self._pre_listen_state: WrenState = WrenState.IDLE
         self.voice_pipeline = self._build_voice_pipeline()
+        # Voice backend selection (WREN_VOICE_BACKEND): auto=live-preferred with
+        # cascaded fallback; cascade=free pipeline only; live=live-only.
+        self.voice_backend_mode = os.environ.get("WREN_VOICE_BACKEND", "auto").strip().lower() or "auto"
+        if self.voice_backend_mode not in ("auto", "live", "cascade"):
+            self.voice_backend_mode = "auto"
+        self.live_session = None
+        self._live_reply_parts: list[str] = []
+        if self.voice_backend_mode != "cascade":
+            self.live_session = self._build_live_session()
         self._target_watch_stop = threading.Event()
         threading.Thread(
             target=self._watch_targets, daemon=True, name="wren-target-watch"
@@ -174,9 +184,78 @@ class WrenController:
         pipeline_ref.append(pipe)
         return pipe
 
+    def _build_live_session(self):
+        """Gemini Live voice session through the loopback workstation bridge.
+
+        Key custody never enters this process — the bridge owns it. Wake-word
+        arming uses a second WakeWordProcessor instance with the same phrase.
+        Any construction failure degrades to None (cascaded-only operation).
+        """
+        try:
+            from wren.voice.live_backend import LiveVoiceSession
+            from wren.voice.wake import WakeWordProcessor
+
+            wake_phrase = os.environ.get("WREN_WAKE_WORD", "hey ren").strip().lower() or "hey ren"
+            bridge_url = os.environ.get(
+                "WREN_LIVE_BRIDGE_URL", "ws://127.0.0.1:8787/ws/voice/gemini-live"
+            ).strip()
+            wake_proc = WakeWordProcessor(phrase=wake_phrase)
+
+            def _detect(pcm: bytes) -> bool:
+                out = wake_proc.process(_LiveAudioFrame(pcm=pcm, sample_rate=16000, rms=0.0))
+                return any(isinstance(f, _LiveWakeFrame) for f in out)
+
+            def _on_in(text: str) -> None:
+                self.last_transcript = text
+
+            def _on_out(text: str) -> None:
+                self._live_reply_parts.append(text)
+
+            def _on_turn_complete() -> None:
+                reply = "".join(self._live_reply_parts).strip()
+                self._live_reply_parts.clear()
+                if not reply:
+                    return
+                self.last_reply = reply
+                self.conversation.append({"role": "user", "content": self.last_transcript, "at": time.time()})
+                self.conversation.append({"role": "assistant", "content": reply, "at": time.time()})
+
+            def _on_state(state: str) -> None:
+                self.is_speaking = state == "armed" and self.is_speaking
+
+            def _on_level(val: float) -> None:
+                self.speaking_level = val
+                self.is_speaking = val > 0.02
+
+            return LiveVoiceSession(
+                bridge_url=bridge_url,
+                wake_detector=_detect,
+                on_input_transcript=_on_in,
+                on_output_transcript=_on_out,
+                on_turn_complete=_on_turn_complete,
+                on_state=_on_state,
+                on_level=_on_level,
+                inactivity_timeout=float(os.environ.get("WREN_LIVE_INACTIVITY", "20")),
+            )
+        except Exception:
+            return None
+
+    def _route_live(self) -> bool:
+        """Deterministic backend selection — BREAKER_RULE_V1 at the routing seam."""
+        if self.live_session is None or self.voice_backend_mode == "cascade":
+            return False
+        if self.voice_backend_mode == "live":
+            return True
+        return self.live_session.breaker.live_allowed()
+
     def interrupt_speech(self, reason: str = "manual_interrupt") -> None:
         """Immediately halt any active TTS playback and cancel in-flight streaming turns."""
         self.voice_pipeline.interrupt(reason=reason)
+        if self.live_session is not None:
+            try:
+                self.live_session.interrupt()
+            except Exception:
+                pass
         self.is_speaking = False
         self.speaking_level = 0.0
 
@@ -191,7 +270,15 @@ class WrenController:
         threading.Thread(target=_run, daemon=True, name="wren-tts-stream").start()
 
     def feed_voice_pcm(self, pcm: bytes, rms: float = 0.0) -> list[object]:
-        """Feed one 512-sample (32 ms) 16 kHz PCM block into the Pipecat voice pipeline."""
+        """Feed one 512-sample (32 ms) 16 kHz PCM block into the active voice backend."""
+        if self._route_live():
+            if self.remote_session_active:
+                return []
+            if self.state == WrenState.LISTENING:
+                # push-to-talk arming — same gate as the wake word
+                self.live_session.arm_external()
+            self.live_session.feed_audio(pcm, rms)
+            return []
         return self.voice_pipeline.feed_audio(AudioFrame(pcm=pcm, sample_rate=16000, rms=rms))
 
     def _on_audio_pcm_frame(self, pcm: bytes, rms: float) -> None:

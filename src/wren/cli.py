@@ -289,6 +289,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="auto", help="LLM router model (default: auto)")
     parser.add_argument("--stt", default="hybrid", help="STT provider (default: hybrid)")
     parser.add_argument(
+        "--voice-backend",
+        default=os.environ.get("WREN_VOICE_BACKEND", "auto"),
+        choices=("auto", "live", "cascade"),
+        help="Voice backend: auto=Gemini Live preferred with free cascaded fallback "
+        "(default), cascade=free pipeline only, live=live-only",
+    )
+    parser.add_argument(
         "--native",
         action="store_true",
         help="Launch as native frameless RGBA floating plasma orb",
@@ -481,7 +488,11 @@ def main():
         print("The old built-in token was ignored.")
     print("Pairing token (type this into the phone; it is not in the source):")
     print(token)
-    print(f"STT: {args.stt} | TTS: {os.environ.get('WREN_TTS_PROVIDER', 'qwen')} | LLM: {args.model}")
+    os.environ["WREN_VOICE_BACKEND"] = args.voice_backend
+    print(
+        f"STT: {args.stt} | TTS: {os.environ.get('WREN_TTS_PROVIDER', 'qwen')} | LLM: {args.model}"
+        f" | voice-backend: {args.voice_backend}"
+    )
 
     controller = WrenController(stt_provider=args.stt, model=args.model)
     controller.start_hands_free_capture()
