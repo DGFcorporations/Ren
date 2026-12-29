@@ -41,7 +41,12 @@ def rewrite_livekit_url(url: str, reachable_host: str) -> str:
         return url
     port = parts.port
     netloc = reachable_host if port is None else f"{reachable_host}:{port}"
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    scheme = parts.scheme
+    # tailscale serve terminates TLS on the tailnet FQDN (wss -> loopback livekit);
+    # HTTPS phone pages block plain ws:// as mixed content, so upgrade the scheme.
+    if reachable_host.endswith(".ts.net") and scheme == "ws":
+        scheme = "wss"
+    return urlunsplit((scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 class LivekitRelay:

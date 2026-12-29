@@ -140,3 +140,11 @@ def test_relay_module_has_no_secret_material():
     src = inspect.getsource(mod)
     for forbidden in ("LIVEKIT_API_SECRET", "LIVEKIT_API_KEY", "devkey"):
         assert forbidden not in src, f"key plumbing leaked into relay: {forbidden}"
+
+
+def test_rewrite_upgrades_ws_to_wss_for_tailnet_host():
+    assert rewrite_livekit_url("ws://127.0.0.1:7880", "host.tail6abee7.ts.net") == "wss://host.tail6abee7.ts.net:7880"
+
+
+def test_rewrite_keeps_ws_for_plain_ip():
+    assert rewrite_livekit_url("ws://127.0.0.1:7880", "192.168.1.10") == "ws://192.168.1.10:7880"

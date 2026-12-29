@@ -8,6 +8,49 @@ import time
 
 import uvicorn
 
+# Tailnet HTTPS mirror (owner decision 1A, 2026-12-29): phone browsers require a
+# secure context for microphone capture. The loopback HTTP listener stays
+# unchanged for the desktop orb/MCP bridge; a second TLS listener serves the
+# phone companion when Tailscale certs exist. Reversal: delete the cert files
+# or set WREN_TLS_PORT=0 — the mirror simply never starts.
+WREN_TLS_CERT_DIR = os.path.expanduser("~/Dev/.secrets/wren-tls")
+WREN_TLS_HOSTNAME = "chandler-precision-5820-tower.tail6abee7.ts.net"
+
+
+def resolve_tls_material(cert_dir: str = WREN_TLS_CERT_DIR, hostname: str = WREN_TLS_HOSTNAME):
+    """Return (cert, key) paths when both exist and are readable, else None."""
+    cert = os.path.join(cert_dir, f"{hostname}.crt")
+    key = os.path.join(cert_dir, f"{hostname}.key")
+    if os.path.isfile(cert) and os.path.isfile(key) and os.access(cert, os.R_OK) and os.access(key, os.R_OK):
+        return cert, key
+    return None
+
+
+def start_tls_mirror(app_factory, *, host: str = "0.0.0.0", port: int = 0) -> int:
+    """Start the Tailnet HTTPS mirror listener in a daemon thread.
+
+    Returns the bound port, or 0 when disabled/unavailable. Never fatal —
+    the primary loopback listener is the authoritative surface.
+    """
+    tls_port = port or int(os.environ.get("WREN_TLS_PORT", "8766") or "0")
+    if tls_port <= 0:
+        return 0
+    material = resolve_tls_material()
+    if material is None:
+        return 0
+    cert, key = material
+    try:
+        mirror_app = app_factory()
+        cfg = uvicorn.Config(
+            mirror_app, host=host, port=tls_port, log_level="warning",
+            ssl_certfile=cert, ssl_keyfile=key,
+        )
+        srv = uvicorn.Server(cfg)
+        threading.Thread(target=srv.run, daemon=True, name="wren-tls-mirror").start()
+        return tls_port
+    except Exception:
+        return 0
+
 from wren.core.controller import WrenController
 from wren.core.state import WrenState
 from wren.ui.native_orb import NativeOrbWindow
@@ -508,6 +551,9 @@ def main():
         server = uvicorn.Server(server_config)
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
+        tls_port = start_tls_mirror(lambda: create_app(controller, auth_token=token, window_hooks=None))
+        if tls_port:
+            print(f"Tailnet HTTPS phone companion: https://{WREN_TLS_HOSTNAME}:{tls_port}/")
 
         # Wait until the HTTP server actually answers before the WebView loads —
         # a failed first load leaves a permanently blank, inert orb.
@@ -540,6 +586,9 @@ def main():
             webview.start()
     else:
         app = create_app(controller, auth_token=token)
+        tls_port = start_tls_mirror(lambda: create_app(controller, auth_token=token))
+        if tls_port:
+            print(f"Tailnet HTTPS phone companion: https://{WREN_TLS_HOSTNAME}:{tls_port}/")
         print("Press Ctrl+C to stop.")
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
