@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import com.dgf.wren.net.WrenApiClient
 import com.dgf.wren.net.WrenE2eeCrypto
 import com.dgf.wren.service.FloatingOrbService
+import com.dgf.wren.service.MicService
 import com.dgf.wren.service.WrenAccessibilityService
 import kotlinx.coroutines.launch
 
@@ -77,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         val btnA11y = findViewById<Button>(R.id.btn_a11y)
         val btnMic = findViewById<Button>(R.id.btn_mic)
         val btnStartOrb = findViewById<Button>(R.id.btn_start_orb)
+        val btnShellSpike = findViewById<Button>(R.id.btn_shell_spike)
 
         fun rememberConnection(): Boolean {
             val host = editHost.text.toString().trim()
@@ -223,6 +225,40 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnShellSpike.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+                Toast.makeText(this, "Grant overlay permission, then run the spike again.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), PERM_REQ_AUDIO)
+                Toast.makeText(this, "Grant microphone permission, then run the spike again.", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val orbIntent = Intent(this, FloatingOrbService::class.java)
+            val micIntent = Intent(this, MicService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(orbIntent)
+                startForegroundService(micIntent)
+            } else {
+                startService(orbIntent)
+                startService(micIntent)
+            }
+            Toast.makeText(
+                this,
+                "Spike running: draggable overlay, foreground audio, reconnect retry.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
         btnStartOrb.setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Please grant Overlay permission first!", Toast.LENGTH_LONG).show()
@@ -271,6 +307,9 @@ class MainActivity : AppCompatActivity() {
         sb.append("• Microphone Access: ").append(if (hasMic) "GRANTED" else "NEEDED").append("\n")
         sb.append("• E2EE Device Pairing: ")
             .append(if (paired) "ACTIVE (generation ${prefs.getInt(PREF_KEY_GEN, 0)})" else "NOT PAIRED")
+            .append("\n")
+        sb.append("• Foreground Audio: ")
+            .append(if (MicService.isCapturing) "CAPTURING" else "IDLE")
             .append("\n")
 
         statusText.text = sb.toString()

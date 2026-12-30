@@ -109,11 +109,19 @@ class FloatingOrbService : Service() {
     }
 
     private var socketGen = 0
+    private val reconnectRunnable = Runnable { if (alive) initWebSocket() }
 
     private fun initWebSocket() {
+        mainHandler.removeCallbacks(reconnectRunnable)
         val gen = ++socketGen
         webSocket?.close(1000, "Reconnecting")
-        webSocket = apiClient.connectWebSocket(object : WebSocketListener() {
+        if (apiClient.getBaseUrl().isBlank()) {
+            // Offline spike mode: the overlay stays up and keeps retrying.
+            mainHandler.postDelayed(reconnectRunnable, 3000)
+            return
+        }
+        try {
+            webSocket = apiClient.connectWebSocket(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 scope.launch { setOrbStatus(Color.parseColor("#38BDF8"), "R") }
             }
@@ -153,7 +161,10 @@ class FloatingOrbService : Service() {
                     if (alive && gen == socketGen) initWebSocket()
                 }, 3000)
             }
-        })
+            })
+        } catch (_: Exception) {
+            mainHandler.postDelayed(reconnectRunnable, 3000)
+        }
     }
 
     private fun paintState(state: String) {

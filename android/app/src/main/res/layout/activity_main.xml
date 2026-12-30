@@ -206,6 +206,14 @@
             android:text="3. Grant Microphone Permission" />
 
         <Button
+            android:id="@+id/btn_shell_spike"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="#1E293B"
+            android:text="Run Shell Capability Spike (overlay + audio)" />
+
+        <Button
             android:id="@+id/btn_start_orb"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
