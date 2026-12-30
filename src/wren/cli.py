@@ -31,7 +31,7 @@ def resolve_tls_material(cert_dir: str = WREN_TLS_CERT_DIR, hostname: str = WREN
     return None
 
 
-def start_tls_mirror(app_factory, *, host: str = "0.0.0.0", port: int = 0) -> int:
+def start_tls_mirror(app_factory, *, host: str = "100.90.174.74", port: int = 0) -> int:
     """Start the Tailnet HTTPS mirror listener in a daemon thread.
 
     Returns the bound port, or 0 when disabled/unavailable. Never fatal —
