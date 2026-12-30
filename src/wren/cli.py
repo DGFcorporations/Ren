@@ -8,6 +8,11 @@ import time
 
 import uvicorn
 
+from wren.core.controller import WrenController
+from wren.core.state import WrenState
+from wren.ui.native_orb import NativeOrbWindow
+from wren.ui.orb_preview import create_app, get_network_ips, resolve_auth_token
+
 # Tailnet HTTPS mirror (owner decision 1A, 2026-12-29): phone browsers require a
 # secure context for microphone capture. The loopback HTTP listener stays
 # unchanged for the desktop orb/MCP bridge; a second TLS listener serves the
@@ -51,10 +56,6 @@ def start_tls_mirror(app_factory, *, host: str = "0.0.0.0", port: int = 0) -> in
     except Exception:
         return 0
 
-from wren.core.controller import WrenController
-from wren.core.state import WrenState
-from wren.ui.native_orb import NativeOrbWindow
-from wren.ui.orb_preview import create_app, get_network_ips, resolve_auth_token
 
 HOTKEY_ENV = "WREN_HOTKEY"
 DEFAULT_HOTKEY = "<ctrl>+<shift>"
