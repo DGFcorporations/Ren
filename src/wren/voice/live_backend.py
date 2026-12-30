@@ -22,7 +22,8 @@ import re
 import subprocess
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 BREAKER_RULE_V1 = "breaker-v1"
 
@@ -47,7 +48,8 @@ def classify_bridge_error(message: Any) -> str:
         return "quota"
     if "api key" in low or "401" in text or "403" in text or "permission" in low:
         return "auth"
-    if "timed out" in low or "timeout" in low or "connection" in low or "unreachable" in low or "refused" in low:
+    network_words = ("timed out", "timeout", "connection", "unreachable", "refused")
+    if any(word in low for word in network_words):
         return "network"
     return "upstream"
 
@@ -341,7 +343,9 @@ class LiveVoiceSession:
         self._last_activity = 0.0
         self._lock = threading.Lock()
         self._closed = False
-        self._watcher = threading.Thread(target=self._watch_inactivity, daemon=True, name="wren-live-inactivity")
+        self._watcher = threading.Thread(
+            target=self._watch_inactivity, daemon=True, name="wren-live-inactivity"
+        )
         self._watcher.start()
         self._playback_proc: subprocess.Popen | None = None
 

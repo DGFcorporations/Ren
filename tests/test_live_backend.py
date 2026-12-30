@@ -283,6 +283,7 @@ def test_interrupt_event_flushes_playback():
 
 def test_no_key_material_in_module_source():
     import inspect
+
     import wren.voice.live_backend as mod
     src = inspect.getsource(mod)
     for forbidden in ("AIza", "api_key=", "GEMINI_API_KEY", "apiKey"):

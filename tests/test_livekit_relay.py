@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -136,6 +135,7 @@ def test_relay_never_invents_token():
 
 def test_relay_module_has_no_secret_material():
     import inspect
+
     import wren.voice.livekit_relay as mod
     src = inspect.getsource(mod)
     for forbidden in ("LIVEKIT_API_SECRET", "LIVEKIT_API_KEY", "devkey"):
