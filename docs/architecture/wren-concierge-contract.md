@@ -1,9 +1,9 @@
 # Subsystem Contract: WREN-CONCIERGE (native shell + tower touch + SWE hands)
 
 > [!IMPORTANT]
-> **User Review Required — STATUS: DRAFT.** Open decisions: shell technology (Kotlin-native vs hybrid webview), v1 verb-set size, blast-radius verb list exact membership. No implementation until owner sets APPROVED.
+> **STATUS: APPROVED by owner 2026-12-29** — all three embedded decisions accepted as recommended: minimal 6-verb set, irreversible list (delete/send/purchase/publish/credentials/system-config), sideloaded signed APK. Memory implementation source: VAAC Hermes learning-loop pattern (owner 1B). Implementation authorized per slice plan.
 
-Lifecycle: DRAFT → UNDER_REVIEW → APPROVED → IMPLEMENTED → AUDITED
+Lifecycle: ~~DRAFT~~ → ~~UNDER_REVIEW~~ → **APPROVED** → IMPLEMENTED → AUDITED
 Upstream: docs/architecture/2026-12-29-wren-concierge-design.md (owner-approved design)
 Downstream: OPS/queue order contract (delegation), dgf-ops workstation bridge (voice transport)
 
@@ -105,3 +105,11 @@ Adapted pattern for Wren:
 - 2. Irreversible list membership: propose delete/send/purchase/publish/credentials/system-config — amendable.
 - 3. Shell distribution: sideloaded signed APK (recommended v1) vs Play-internal-track.
 - 4. Memory implementation source: RESOLVED — VAAC Hermes pipeline learning-loop pattern (owner decision 1B, see 4a).
+
+## 8. Implementation Entrypoint (for executing sessions)
+
+Start here, in order, strictly inside the File Blast Radius:
+1. Slice 1 — Android capability spike: minimal Kotlin APK proving SYSTEM_ALERT_WINDOW overlay + foreground-service audio + reconnect on the owner's device. GO/NO-GO gate for the shell plane; record evidence in the spike receipt.
+2. Slice 2 — touch dispatcher + perception in Xvfb (tests first, hermetic, per plan-mode TDD loop).
+3. Memory slice 0 (inventory src/wren/memory/store.py) may run in parallel with slice 2 — it is independent.
+Per-slice discipline: failing test first, RED for the expected reason, minimal implementation inside blast radius, GREEN + zero regressions, atomic commit per slice. Contract amendments require owner approval — decline scope creep and note it.
