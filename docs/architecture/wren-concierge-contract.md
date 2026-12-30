@@ -58,7 +58,8 @@ Downstream: OPS/queue order contract (delegation), dgf-ops workstation bridge (v
 3. Agentwork integration: irreversible-class guard + voice-confirmation token flow.
 4. Hands bridge + bounded order schema + one end-to-end delegation to a test lane.
 5. Voice-loop wiring: act/delegate decisions narrated through the existing Gemini Live session.
-6. Phone shell full build on the proven spike technology; owner device acceptance.
+6. Memory plane slice 0: inventory existing src/wren/memory/store.py; then correction tables + taxonomy + re-parse loop with the measurable-improvement harness (weekly correction-recall rate metric).
+7. Phone shell full build on the proven spike technology; owner device acceptance.
 
 
 ## 4a. Evolving Memory Plane (owner amendment — load-bearing for safety)
@@ -77,12 +78,16 @@ safety system here, not a convenience.
 - Ren already has src/wren/memory/store.py (existing memory store — extent unassessed, slice 0 must inventory before any new build; Ponytail rung-2 reuse applies).
 - Fleet memory infrastructure exists (Qdrant + FastEmbed, already mounted as MCP) — shared/private memory pattern proven across seats.
 
-### OPEN QUESTION FOR OWNER (blocking this plane's implementation detail)
-"Same evolving memory as Hermes" — candidate systems on disk: (a) the fleet Qdrant
-shared/seat memory pattern seats already use; (b) the VAAC Hermes pipeline's
-correction/reattempt learning loop; (c) the Hermes desktop app's own store. The design
-works with any of them but the reuse decision changes the blast radius. Owner to name
-which — default assumption (a) the fleet memory pattern, extended with a correction log.
+### OWNER DECISION 2026-12-29 — implementation source: the VAAC Hermes pipeline learning loop (1B)
+Verified on disk: backend/app/hermes/ is a guardrailed extraction pipeline — structured
+domain knowledge as inspectable tables (fee_patterns.py, treatment_mapping.py), guardrail
+checks before commit (guardrails.py), source reverification, and a SQL-backed reattempt
+queue (migrations 0002/0021) where failures are classified and retried with corrections.
+Adapted pattern for Wren:
+- speech-correction knowledge as structured inspectable tables (never opaque weights) — owner can read and edit exactly what Wren has learned
+- mishearing taxonomy mirroring Hermes failure classification: correction entries carry cause-classes (homophone, name, number, domain-term, cadence)
+- re-parse-with-correction loop mirroring the reattempt queue: failed or corrected utterances re-enter interpretation with the correction applied, outcome recorded — measurable improvement over time, same as the clinic pipeline
+- guardrail position identical: verification before commit — memory confidence checked before irreversible verbs, exactly as Hermes guardrails gate extraction commits
 
 ### Invariants added
 6. Memory writes never contain credential material — correction entries are scanned by the existing redactor before persistence.
@@ -99,4 +104,4 @@ which — default assumption (a) the fleet memory pattern, extended with a corre
 - 1. Verb-set v1: minimal 6-verb set (recommended) vs broad 15-verb set.
 - 2. Irreversible list membership: propose delete/send/purchase/publish/credentials/system-config — amendable.
 - 3. Shell distribution: sideloaded signed APK (recommended v1) vs Play-internal-track.
-- 4. Memory implementation source: which exact "Hermes memory" system to pattern after (see 4a open question).
+- 4. Memory implementation source: RESOLVED — VAAC Hermes pipeline learning-loop pattern (owner decision 1B, see 4a).
