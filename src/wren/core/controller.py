@@ -15,11 +15,15 @@ from wren.core.buffer import Draft, DraftBuffer, Receipt
 from wren.core.state import WrenState, WrenStateMachine
 from wren.files.ingest import UnifiedFileIngest
 from wren.llm.elevate import PromptElevator
+from wren.memory.corrections import (
+    apply_memory_corrections,
+    capture_correction,
+    classify_correction,
+)
 from wren.memory.store import MemoryStore
 from wren.screen.inspector import ScreenContext, ScreenInspector
 from wren.stt.correct import apply_corrections, load_corrections
 from wren.stt.engine import BaseSTT, CloudHybridSTT, FasterWhisperSTT, MockSTT
-from wren.voice.frames import AudioFrame as _LiveAudioFrame, WakeFrame as _LiveWakeFrame
 from wren.targets.factory import get_target_manager
 from wren.targets.x11 import TargetMismatchError, TargetWindow
 from wren.tts.engine import NeuralTTS, TTSAudio
@@ -31,6 +35,8 @@ from wren.voice import (
     VoicePipeline,
     WakeWordProcessor,
 )
+from wren.voice.frames import AudioFrame as _LiveAudioFrame
+from wren.voice.frames import WakeFrame as _LiveWakeFrame
 
 
 class WrenController:
@@ -125,12 +131,10 @@ class WrenController:
                 self.interrupt_speech(reason="fast_command_mute")
 
         def _normalize(text: str) -> str:
-            corr_table = load_corrections()
             try:
-                corr_table.update(self.memory.glossary())
+                return apply_memory_corrections(self.memory, text)
             except Exception:
-                pass
-            return apply_corrections(text, corr_table)
+                return apply_corrections(text, load_corrections())
 
         def _llm_stream(user_text: str):
             return self.elevator.converse_stream(
@@ -513,15 +517,14 @@ class WrenController:
             self._restore_after_empty_capture()
             return None
 
-        # Memory glossary rides on top of the built-in corrections: a fact the
-        # user stored as a spelling rule ('Dearing is spelled D-E-E-R-I-N-G')
-        # corrects every future transcription deterministically.
-        corr_table = load_corrections()
+        # Memory corrections ride on top of the built-in corrections: a fact or
+        # correction the owner stored ('Dearing is spelled D-E-E-R-I-N-G', or
+        # 'no, I said Dearing') fixes every future transcription deterministically.
+        transcribed = (self.stt.transcribe(wav_data) or "").strip()
         try:
-            corr_table.update(self.memory.glossary())
+            raw_text = apply_memory_corrections(self.memory, transcribed)
         except Exception:
-            pass
-        raw_text = apply_corrections((self.stt.transcribe(wav_data) or "").strip(), corr_table)
+            raw_text = apply_corrections(transcribed, load_corrections())
         if not raw_text:
             self._restore_after_empty_capture()
             return None
@@ -733,6 +736,10 @@ class WrenController:
         cleaned = (text or "").strip()
         if not cleaned:
             raise ValueError("Empty dictation")
+        try:
+            cleaned = apply_memory_corrections(self.memory, cleaned)
+        except Exception:
+            pass
         self._enter_processing()
         provider = "android-speech" if source == "android" else "text"
         utterance = self.buffer.record_utterance(raw_text=cleaned, source=source, stt_provider=provider)
@@ -766,6 +773,7 @@ class WrenController:
 
     _REMEMBER_RE = re.compile(r"^remember\s+(?:that\s+)?(.+)$", re.I)
     _SPELLING_RE = re.compile(r"^(\w[\w\-]*)\s+(?:is\s+)?spel(?:l|led|t)\s+(.+)$", re.I)
+    _MEANT_RE = re.compile(r"^no[,\s]+(?:i said|i meant)\s+(.+)$", re.I)
     _HANDOFF_RE = re.compile(r"\b(?:ask|tell|have|get)\s+(\w+)\s+to\s+(.+)$", re.I)
     _HANDOFF_SKIP = {"me", "you", "him", "her", "them", "it", "us", "ren"}
 
@@ -778,6 +786,16 @@ class WrenController:
             misspelling = sm.group(1).lower()
             correct = re.sub(r"[\s\-_.]+", "", sm.group(2))
             correct = correct.title() if correct.isupper() else correct
+            try:
+                capture_correction(
+                    self.memory,
+                    misspelling,
+                    correct,
+                    cause=classify_correction(misspelling, correct),
+                    context="spelling",
+                )
+            except ValueError as exc:
+                return f"I won't store that correction: {exc}"
             self.memory.remember(f"spell:{misspelling}", correct, tags="correction")
             return f"Got it — {misspelling} is spelled {correct}. I'll get it right from now on."
         km = re.match(r"^(.{2,60}?)\s+is\s+(.+)$", clause, re.I)
@@ -787,6 +805,16 @@ class WrenController:
             key, value = clause[:60].lower(), clause
         self.memory.remember(key, value)
         return f"Remembered: {key} — {value}."
+
+    def correct_transcription(self, heard: str, intended: str, cause: str | None = None) -> str:
+        """Capture an owner correction, apply it, and update the heard transcript."""
+        try:
+            capture_correction(self.memory, heard, intended, cause=cause, context=heard)
+        except ValueError as exc:
+            return f"I didn't store that correction: {exc}"
+        fixed = apply_memory_corrections(self.memory, heard)
+        self.last_transcript = fixed
+        return f'Got it — I\'ll use "{fixed}" instead of "{heard}".'
 
     def delegate(self, agent: str, task: str) -> str:
         """Queue a task for a remote agent; reports honestly if he's offline."""
@@ -862,6 +890,15 @@ class WrenController:
         m = self._REMEMBER_RE.match(cleaned)
         if m:
             return self._note_turn(cleaned, self.remember(m.group(1)), source)
+
+        # Speech-correction intent: 'no, I said Dearing' fixes the last transcript.
+        m = self._MEANT_RE.match(cleaned)
+        if m and self.last_transcript:
+            return self._note_turn(
+                cleaned,
+                self.correct_transcription(self.last_transcript, m.group(1).strip()),
+                source,
+            )
 
         # Delegation intent: 'ask bart to check the tunnel' — queues a handoff.
         m = self._HANDOFF_RE.search(cleaned)

@@ -7,6 +7,10 @@
               can do, when they were last seen. Populated via ren_agent_hello.
   handoffs  — the task queue between Ren and remote agents:
               create -> claim -> complete.
+  corrections — owner speech-correction log with cause classes and
+              use counts (structured, inspectable, never opaque weights).
+  correction_events — appended capture/apply/re-parse events for the
+              weekly correction-recall metric.
 
 Single file at ~/.config/wren/memory.db (env WREN_MEMORY_DB overrides).
 Thread-safe via a write lock; safe for uvicorn worker threads and the MCP
@@ -14,6 +18,7 @@ transport's asyncio.to_thread dispatch.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -23,7 +28,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+from wren.core.audit_md import redact_text
+
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
@@ -55,7 +62,41 @@ CREATE TABLE IF NOT EXISTS handoffs (
     created            REAL NOT NULL,
     updated            REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS corrections (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    heard     TEXT NOT NULL,
+    intended  TEXT NOT NULL,
+    cause     TEXT NOT NULL,
+    context   TEXT NOT NULL DEFAULT '',
+    owner     TEXT NOT NULL DEFAULT 'local',
+    created   REAL NOT NULL,
+    updated   REAL NOT NULL,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    last_used REAL,
+    UNIQUE(owner, heard)
+);
+CREATE TABLE IF NOT EXISTS correction_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    correction_id INTEGER,
+    kind          TEXT NOT NULL,  -- captured | applied | reparse
+    outcome       TEXT NOT NULL DEFAULT '',
+    owner         TEXT NOT NULL DEFAULT 'local',
+    at            REAL NOT NULL
+);
 """
+
+
+def _clean_correction_field(field: str, value: str, *, required: bool = True) -> str:
+    """Scan with the shared redactor and fail closed on credential material."""
+    raw = (value or "").strip()
+    if not raw:
+        if required:
+            raise ValueError(f"correction requires non-empty {field}")
+        return ""
+    redacted = redact_text(raw)
+    if "[REDACTED]" in redacted:
+        raise ValueError(f"correction {field} contains credential material")
+    return redacted
 
 
 def default_db_path() -> str:
@@ -97,6 +138,13 @@ class MemoryStore:
             "UPDATE handoffs "
             "SET claimant_principal = 'legacy:' || claimed_by "
             "WHERE claimed_by IS NOT NULL AND claimant_principal IS NULL"
+        )
+        # Legacy 'spell:X' glossary facts move into the inspectable correction log.
+        self._conn.execute(
+            "INSERT OR IGNORE INTO corrections(heard,intended,cause,context,owner,created,updated) "
+            "SELECT lower(replace(key,'spell:','')), value, 'homophone', 'legacy-glossary', "
+            "'local', created, updated FROM facts "
+            "WHERE key LIKE 'spell:%' AND tags LIKE '%correction%'"
         )
         self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._conn.commit()
@@ -176,6 +224,219 @@ class MemoryStore:
     def fact_count(self) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) c FROM facts").fetchone()["c"]
+
+    # ---------------- corrections ----------------
+
+    def add_correction(
+        self,
+        heard: str,
+        intended: str,
+        cause: str = "cadence",
+        *,
+        context: str = "",
+        owner: str = "local",
+        now: float | None = None,
+    ) -> dict:
+        """Store or update one owner correction in the inspectable table."""
+        heard_clean = _clean_correction_field("heard", heard).lower()
+        intended_clean = _clean_correction_field("intended", intended)
+        cause_clean = _clean_correction_field("cause", cause).lower()
+        context_clean = _clean_correction_field("context", context, required=False)
+        owner_clean = _clean_correction_field("owner", owner).lower()
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, created FROM corrections WHERE owner=? AND heard=?",
+                (owner_clean, heard_clean),
+            ).fetchone()
+            if row is None:
+                cur = self._conn.execute(
+                    "INSERT INTO corrections(heard,intended,cause,context,owner,created,updated) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (heard_clean, intended_clean, cause_clean, context_clean, owner_clean, ts, ts),
+                )
+                cid = int(cur.lastrowid)
+                self._conn.execute(
+                    "INSERT INTO correction_events(correction_id,kind,outcome,owner,at) "
+                    "VALUES(?,?,?,?,?)",
+                    (cid, "captured", cause_clean, owner_clean, ts),
+                )
+            else:
+                cid = int(row["id"])
+                self._conn.execute(
+                    "UPDATE corrections SET intended=?, cause=?, context=?, updated=? WHERE id=?",
+                    (intended_clean, cause_clean, context_clean, ts, cid),
+                )
+            self._conn.commit()
+            out = self._conn.execute(
+                "SELECT id, heard, intended, cause, context, owner, created, updated, "
+                "use_count, last_used FROM corrections WHERE id=?",
+                (cid,),
+            ).fetchone()
+        return dict(out)
+
+    def corrections(self, owner: str = "local", cause: str | None = None) -> list[dict]:
+        sql = (
+            "SELECT id, heard, intended, cause, context, owner, created, updated, "
+            "use_count, last_used FROM corrections WHERE owner=?"
+        )
+        args: list[Any] = [(owner or "local").lower()]
+        if cause:
+            sql += " AND cause=?"
+            args.append(cause.strip().lower())
+        sql += " ORDER BY use_count DESC, id ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def lookup_correction(self, heard: str, owner: str = "local") -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, heard, intended, cause, context, owner, created, updated, "
+                "use_count, last_used FROM corrections WHERE owner=? AND heard=?",
+                ((owner or "local").lower(), (heard or "").strip().lower()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_correction(
+        self,
+        correction_id: int,
+        *,
+        intended: str | None = None,
+        cause: str | None = None,
+        context: str | None = None,
+    ) -> dict:
+        """Owner edit of one inspectable correction row."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM corrections WHERE id=?", (int(correction_id),)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"correction {correction_id} not found")
+            fields: list[str] = []
+            args: list[Any] = []
+            if intended is not None:
+                fields.append("intended=?")
+                args.append(_clean_correction_field("intended", intended))
+            if cause is not None:
+                fields.append("cause=?")
+                args.append(_clean_correction_field("cause", cause).lower())
+            if context is not None:
+                fields.append("context=?")
+                args.append(_clean_correction_field("context", context, required=False))
+            if fields:
+                fields.append("updated=?")
+                args.append(time.time())
+                args.append(int(correction_id))
+                self._conn.execute(
+                    f"UPDATE corrections SET {', '.join(fields)} WHERE id=?", args
+                )
+                self._conn.commit()
+            out = self._conn.execute(
+                "SELECT id, heard, intended, cause, context, owner, created, updated, "
+                "use_count, last_used FROM corrections WHERE id=?",
+                (int(correction_id),),
+            ).fetchone()
+        return dict(out)
+
+    def remove_correction(self, correction_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM corrections WHERE id=?", (int(correction_id),)
+            )
+            self._conn.execute(
+                "DELETE FROM correction_events WHERE correction_id=?", (int(correction_id),)
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def correction_table(self, owner: str = "local") -> dict[str, str]:
+        """Active {heard: intended} table: legacy glossary facts plus log rows."""
+        table = self.glossary()
+        for row in self.corrections(owner=owner):
+            table[row["heard"].lower()] = row["intended"]
+        return table
+
+    def record_correction_event(
+        self,
+        correction_id: int | None,
+        kind: str,
+        outcome: str = "",
+        *,
+        owner: str = "local",
+        now: float | None = None,
+    ) -> int:
+        kind_clean = _clean_correction_field("kind", kind).lower()
+        if kind_clean not in {"captured", "applied", "reparse"}:
+            raise ValueError(f"unknown correction event kind: {kind}")
+        if kind_clean == "applied" and correction_id is None:
+            raise ValueError("applied event requires a correction id")
+        outcome_clean = _clean_correction_field("outcome", outcome, required=False)[:240]
+        owner_clean = _clean_correction_field("owner", owner).lower()
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO correction_events(correction_id,kind,outcome,owner,at) "
+                "VALUES(?,?,?,?,?)",
+                (correction_id, kind_clean, outcome_clean, owner_clean, ts),
+            )
+            if kind_clean == "applied" and correction_id is not None:
+                self._conn.execute(
+                    "UPDATE corrections SET use_count = use_count + 1, last_used=? WHERE id=?",
+                    (ts, int(correction_id)),
+                )
+            self._conn.commit()
+        return int(cur.lastrowid)
+
+    def confidence_for(self, term: str, owner: str = "local") -> float:
+        """Memory-backed confidence 0.0..1.0 for a critical term."""
+        target = (term or "").strip().lower()
+        if not target:
+            return 0.0
+        known: list[str] = []
+        for row in self.corrections(owner=owner):
+            known.extend([row["heard"].lower(), row["intended"].lower()])
+        with self._lock:
+            facts = self._conn.execute("SELECT key, value FROM facts").fetchall()
+        for fact in facts:
+            known.extend([str(fact["key"]).lower(), str(fact["value"]).lower()])
+        if target in known:
+            return 1.0
+        fuzzy = max(
+            (difflib.SequenceMatcher(None, target, item).ratio() for item in known),
+            default=0.0,
+        )
+        return round(fuzzy, 3) if fuzzy >= 0.75 else 0.0
+
+    def correction_metrics(
+        self,
+        *,
+        since: float | None = None,
+        until: float | None = None,
+        owner: str = "local",
+    ) -> dict:
+        """Weekly correction-recall metric from the event log."""
+        end = time.time() if until is None else float(until)
+        start = end - 7 * 86400 if since is None else float(since)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT kind, COUNT(*) AS c FROM correction_events "
+                "WHERE owner=? AND at>=? AND at<=? GROUP BY kind",
+                ((owner or "local").lower(), start, end),
+            ).fetchall()
+        counts = {r["kind"]: int(r["c"]) for r in rows}
+        applied = counts.get("applied", 0)
+        captured = counts.get("captured", 0)
+        reparsed = counts.get("reparse", 0)
+        denom = applied + captured
+        return {
+            "window_start": start,
+            "window_end": end,
+            "applied": applied,
+            "captured": captured,
+            "reparsed": reparsed,
+            "recall_rate": round(applied / denom, 4) if denom else 0.0,
+        }
 
     # ---------------- agents ----------------
 

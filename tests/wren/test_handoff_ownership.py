@@ -73,7 +73,7 @@ def test_legacy_migration_marks_rows_and_blocks_remote_access(tmp_path):
 
     store = MemoryStore(str(db_path))
     ver = store._conn.execute("PRAGMA user_version").fetchone()[0]
-    assert ver == 2
+    assert ver == 3
 
     # Master/local sees legacy rows with legacy: prefixes
     all_rows = store.list_handoffs(principal={"scopes": ["*"]})
@@ -98,7 +98,7 @@ def test_legacy_migration_marks_rows_and_blocks_remote_access(tmp_path):
 
     # Reopening is idempotent
     store2 = MemoryStore(str(db_path))
-    assert store2._conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store2._conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_handoff_create_claim_complete_binds_principal_across_mcp_and_rest(tmp_path, monkeypatch):
