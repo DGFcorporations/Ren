@@ -21,7 +21,7 @@ Downstream: OPS/queue order contract (delegation), dgf-ops workstation bridge (v
 ## 1. Domain & Responsibilities
 
 - Primary: one concierge loop — owner voice in, Wren answers/acts/delegates with ledgered accountability.
-- IN scope: Android native shell (overlay orb + background audio + reconnect), tower X11 touch verb dispatcher inside agentwork, hands bridge minting OPS queue orders, voice-narrated status.
+- IN scope: Android native shell (overlay orb + background audio + reconnect), tower X11 touch verb dispatcher inside agentwork, hands bridge minting OPS queue orders, voice-narrated status, AND the evolving memory plane (owner amendment 1B 2026-12-29): permanent per-owner learning memory — spelling corrections, speech-pattern adaptation, articulation improvement — treated as load-bearing safety infrastructure, not a feature.
 - OUT of scope: iPhone anything, phone-as-touch-target, continuous video perception, new credential custody, delegated-seat internals, multi-machine control.
 
 ## 2. File Blast Radius (initial — plan-mode slices refine per step)
@@ -60,8 +60,43 @@ Downstream: OPS/queue order contract (delegation), dgf-ops workstation bridge (v
 5. Voice-loop wiring: act/delegate decisions narrated through the existing Gemini Live session.
 6. Phone shell full build on the proven spike technology; owner device acceptance.
 
+
+## 4a. Evolving Memory Plane (owner amendment — load-bearing for safety)
+
+Owner directive: "Without the learning memory, Wren cannot fully be capable." Misheard or
+misunderstood speech is the root cause of incorrect irreversible actions, so memory is a
+safety system here, not a convenience.
+
+### Requirements
+- Permanent, evolving, per-owner memory: Ren must get better over time at how his owner talks — vocabulary, cadence, names, spellings, domain terms.
+- Correction capture: every time the owner corrects Wren ("no, I said X"), that correction is durably stored and applied to future transcription interpretation and action parsing.
+- Pre-action verification: before any irreversible-class verb, ambiguous speech resolves AGAINST execution — memory-backed confidence scoring decides whether to act, ask, or refuse.
+- Memory travels with the concierge: the same memory serves desk voice, phone shell, and touch decisions — one brain, all surfaces.
+
+### Ground truth verified
+- Ren already has src/wren/memory/store.py (existing memory store — extent unassessed, slice 0 must inventory before any new build; Ponytail rung-2 reuse applies).
+- Fleet memory infrastructure exists (Qdrant + FastEmbed, already mounted as MCP) — shared/private memory pattern proven across seats.
+
+### OPEN QUESTION FOR OWNER (blocking this plane's implementation detail)
+"Same evolving memory as Hermes" — candidate systems on disk: (a) the fleet Qdrant
+shared/seat memory pattern seats already use; (b) the VAAC Hermes pipeline's
+correction/reattempt learning loop; (c) the Hermes desktop app's own store. The design
+works with any of them but the reuse decision changes the blast radius. Owner to name
+which — default assumption (a) the fleet memory pattern, extended with a correction log.
+
+### Invariants added
+6. Memory writes never contain credential material — correction entries are scanned by the existing redactor before persistence.
+7. Irreversible verbs check memory-backed confidence; unrecognized or first-heard critical nouns (names, file paths, numbers) trigger voice confirmation even in full-concierge mode.
+8. Memory is per-owner private — never synced to shared fleet memory without explicit classification.
+
+### Blast radius additions
+- [MODIFY] src/wren/memory/store.py — extend (not replace) with correction-log + confidence layers after slice-0 inventory
+- [NEW] src/wren/memory/corrections.py — correction capture + application at transcription-parse time
+- [NEW] tests/test_memory_corrections.py — hermetic learning-loop proof: correction stored, recalled, applied, never credentials
+
 ## 5. Open decisions for owner (embedded in approval)
 
 - 1. Verb-set v1: minimal 6-verb set (recommended) vs broad 15-verb set.
 - 2. Irreversible list membership: propose delete/send/purchase/publish/credentials/system-config — amendable.
 - 3. Shell distribution: sideloaded signed APK (recommended v1) vs Play-internal-track.
+- 4. Memory implementation source: which exact "Hermes memory" system to pattern after (see 4a open question).
