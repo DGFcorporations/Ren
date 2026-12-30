@@ -25,55 +25,44 @@ MAX_LISTEN_SECONDS = 120.0
 
 
 def _canon_key(key):
-    """Normalize left/right modifier variants and KeyCode characters for reliable set matching."""
-    from pynput.keyboard import Key
-
-    lr_map = {
-        Key.ctrl_l: Key.ctrl,
-        Key.ctrl_r: Key.ctrl,
-        Key.shift_l: Key.shift,
-        Key.shift_r: Key.shift,
-        Key.alt_l: Key.alt,
-        Key.alt_r: Key.alt,
-        Key.alt_gr: Key.alt,
-        Key.cmd_l: Key.cmd,
-        Key.cmd_r: Key.cmd,
-    }
-    if key in lr_map:
-        return lr_map[key]
-
+    """Normalize pynput-like key objects into display-independent canonical tokens."""
     char = getattr(key, "char", None)
     if isinstance(char, str) and len(char) == 1:
         code = ord(char)
         if 1 <= code <= 26:
             return chr(code + 96)
         return char.lower()
+
+    name = getattr(key, "name", None)
+    if isinstance(name, str) and name:
+        canonical = name.lower()
+        if canonical == "alt_gr":
+            return "alt"
+        stem = canonical[:-2]
+        if canonical.endswith(("_l", "_r")) and stem in {"ctrl", "shift", "alt", "cmd"}:
+            return stem
+        return canonical
     return key
 
 
 def _is_modifier_only(combo: set) -> bool:
-    from pynput.keyboard import Key
-
-    mods = {Key.ctrl, Key.shift, Key.alt, Key.cmd}
-    return bool(combo) and combo.issubset(mods)
+    return bool(combo) and combo.issubset({"ctrl", "shift", "alt", "cmd"})
 
 
 def _parse_hotkey(spec: str) -> set:
-    """Parse '<ctrl>+<shift>' or '<alt>+<space>' into canonical pynput key objects."""
-    from pynput.keyboard import Key
-
+    """Parse '<ctrl>+<shift>' or '<alt>+<space>' into canonical hotkey tokens."""
     named = {
-        "ctrl": Key.ctrl,
-        "control": Key.ctrl,
-        "alt": Key.alt,
-        "shift": Key.shift,
-        "super": Key.cmd,
-        "cmd": Key.cmd,
-        "win": Key.cmd,
-        "space": Key.space,
-        "enter": Key.enter,
-        "esc": Key.esc,
-        "tab": Key.tab,
+        "ctrl": "ctrl",
+        "control": "ctrl",
+        "alt": "alt",
+        "shift": "shift",
+        "super": "cmd",
+        "cmd": "cmd",
+        "win": "cmd",
+        "space": "space",
+        "enter": "enter",
+        "esc": "esc",
+        "tab": "tab",
     }
     keys = set()
     for part in spec.strip().lower().strip("<>").split("+"):

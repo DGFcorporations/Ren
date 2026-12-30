@@ -14,7 +14,7 @@ import pytest
 
 from workbench_pilot.process_monitor import OwnedProcessMonitor, safe_child_env
 
-pytestmark = pytest.mark.monitor
+pytestmark = [pytest.mark.monitor, pytest.mark.browser]
 
 
 def port():
