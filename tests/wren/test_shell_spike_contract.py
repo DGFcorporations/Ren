@@ -58,4 +58,5 @@ def test_spike_receipt_is_recorded():
     text = _read(receipt)
     assert "Slice 1" in text
     assert "assembleDebug" in text
-    assert "PENDING DEVICE" in text
+    assert "DEVICE-PENDING CANDIDATE" in text
+    assert "does **not** override the separate minimal Java capability spike" in text

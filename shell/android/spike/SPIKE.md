@@ -16,7 +16,10 @@
 ## Build reproduction
 `cd shell/android/spike && ./build.sh` — hermetic, SDK-only, zero network, zero gradle.
 
-## VERDICT: GO — owner device acceptance 2026-12-30
+## VERDICT: GO — owner device capability acceptance 2026-12-30
 Device: Samsung Galaxy Z Fold 6. Overlay orb persistence, foreground-service
-lifecycle, and wake-lock behavior PROVEN on owner hardware. Shell technology
-gate PASSED — full shell build authorized on this foundation per contract slice 6.
+lifecycle, and wake-lock behavior are PROVEN on owner hardware for this minimal
+Java capability spike. This verdict authorizes continued shell implementation,
+but it does not by itself select the final implementation plane: the separate
+Kotlin candidate in `android/` still needs its own owner-device checklist or an
+explicit owner selection before it can claim device acceptance.

@@ -12,7 +12,11 @@ import pytest
 from wren.touch.dispatcher import TouchDispatcher
 
 pytestmark = pytest.mark.skipif(
-    not (shutil.which("Xvfb") and shutil.which("xdotool") and shutil.which("xclock") or shutil.which("xmessage")),
+    not (
+        shutil.which("Xvfb")
+        and shutil.which("xdotool")
+        and (shutil.which("xclock") or shutil.which("xmessage"))
+    ),
     reason="Xvfb/xdotool test harness unavailable",
 )
 

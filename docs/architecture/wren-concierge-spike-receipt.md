@@ -2,7 +2,7 @@
 
 Contract: `docs/architecture/wren-concierge-contract.md` (Slice 1)
 Date: 2026-12-30
-Status: **PENDING DEVICE** (build evidence PASS; owner-device GO/NO-GO not yet run)
+Status: **DEVICE-PENDING CANDIDATE** (build evidence PASS; owner-device GO/NO-GO not yet run)
 
 ## Scope
 
@@ -14,11 +14,16 @@ Prove these three capabilities on the owner device before the shell plane starts
 
 ## Technology Decision
 
-Native Kotlin. The proof reuses the existing `android/` app instead of creating
-a second `shell/android/` project. The app already builds with AGP 8.5.0,
-Kotlin 2.0.0, compileSdk 34, minSdk 26, and has no new dependencies.
-Decision: build the Slice 7 shell in the existing `android/` app unless the
-owner-device run fails the gate.
+Candidate implementation plane: native Kotlin in the existing `android/` app.
+The app already builds with AGP 8.5.0, Kotlin 2.0.0, compileSdk 34, minSdk 26,
+and has no new dependencies.
+
+This receipt does **not** override the separate minimal Java capability spike in
+`shell/android/spike/`. That minimal spike is the only artifact with owner-device
+GO evidence so far; it proves the Samsung Galaxy Z Fold 6 can sustain the overlay,
+foreground-service lifecycle, and wake-lock behavior. The Kotlin implementation
+in this receipt remains a candidate implementation plane until its own checklist
+passes on owner hardware or the owner explicitly selects it.
 
 ## Code Evidence
 
@@ -65,12 +70,16 @@ owner-device run fails the gate.
 
 ## GO / NO-GO Gate
 
-- **GO** if overlay, foreground audio, and reconnect all pass on the owner
-  device. Then start Slice 7 on the existing native Kotlin app.
-- **NO-GO** if any item fails. Record the failure here and stop the shell
-  plane; the rest of the concierge slices continue without a phone shell.
+- **Kotlin candidate GO** if overlay, foreground audio, and reconnect all pass
+  on the owner device. Then the existing native Kotlin app may become the Slice 7
+  implementation plane subject to the normal independent gate.
+- **Kotlin candidate NO-GO** if any item fails. Record the failure here; the
+  separate Java capability GO remains evidence that the device supports the
+  required OS primitives, but it is not proof of this Kotlin implementation.
 
-Device result: **not yet run** (no owner device attached to this session).
+Device result: **not yet run** (no owner device attached to this session). The
+2026-12-30 Galaxy Z Fold 6 GO recorded in `shell/android/spike/SPIKE.md` applies
+only to the minimal Java capability spike, not to this Kotlin candidate.
 
 ## Deterministic ML & Cost
 

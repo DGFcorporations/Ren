@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+import wren.touch.dispatcher as dispatcher_module
 from wren.touch.dispatcher import (
     FocusVerificationFailed,
     IrreversibleWithoutConfirmation,
@@ -154,6 +155,50 @@ def test_open_app_validation(rig):
         d.open_app("")
     with pytest.raises(VerbValidationError):
         d.open_app(None)
+
+
+def test_irreversible_verb_refuses_future_timestamp(rig):
+    d, xdo, _ = rig
+    detail = {"path": "/tmp/x"}
+    future = {
+        "ts": time.time() + 3600,
+        "action_hash": TouchDispatcher.action_hash("delete", detail),
+    }
+    with pytest.raises(IrreversibleWithoutConfirmation):
+        d.execute_irreversible("delete", detail, confirmation=future)
+    assert not xdo.calls
+
+
+def test_irreversible_verb_refuses_boolean_timestamp(rig):
+    d, xdo, _ = rig
+    detail = {"path": "/tmp/x"}
+    token = {
+        "ts": True,
+        "action_hash": TouchDispatcher.action_hash("delete", detail),
+    }
+    with pytest.raises(IrreversibleWithoutConfirmation):
+        d.execute_irreversible("delete", detail, confirmation=token)
+    assert not xdo.calls
+
+
+def test_open_app_uses_shlex_split(rig, monkeypatch):
+    d, _, _ = rig
+    popen_calls = []
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            popen_calls.append((argv, kwargs))
+
+    monkeypatch.setattr(dispatcher_module.subprocess, "Popen", FakePopen)
+    d.open_app('demo-app --title "hello world"')
+    assert popen_calls[0][0] == ["demo-app", "--title", "hello world"]
+    assert popen_calls[0][1]["start_new_session"] is True
+
+
+def test_open_app_rejects_unbalanced_quote(rig):
+    d, _, _ = rig
+    with pytest.raises(VerbValidationError):
+        d.open_app('demo-app "unterminated')
 
 
 def test_action_hash_is_deterministic():

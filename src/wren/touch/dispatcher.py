@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import subprocess
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 CONFIRMATION_MAX_AGE_S = 30.0
 SCROLL_KEYS = {"up": "4", "down": "5", "left": "6", "right": "7"}
@@ -44,7 +45,7 @@ def _default_xdotool(*args: str) -> str:
 
 
 class TouchDispatcher:
-    def __init__(self, *, xdotool: Optional[Callable] = None, ledger=None):
+    def __init__(self, *, xdotool: Callable | None = None, ledger=None):
         self._xdotool = xdotool or _default_xdotool
         self._ledger = ledger
 
@@ -122,10 +123,16 @@ class TouchDispatcher:
     def open_app(self, command: str) -> None:
         if not isinstance(command, str) or not command.strip():
             raise VerbValidationError("open requires a non-empty command")
+        try:
+            argv = shlex.split(command)
+        except ValueError as exc:
+            raise VerbValidationError(f"open command is not valid shell-like syntax: {exc}") from exc
+        if not argv:
+            raise VerbValidationError("open requires a non-empty command")
         detail = {"command": command}
         self._record("open", detail, phase="ledgered")
         subprocess.Popen(
-            command.split(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
         self._record("open", detail, phase="executed")
@@ -133,20 +140,26 @@ class TouchDispatcher:
     # ── irreversible-class guard (no v1 verbs are irreversible; the guard
     #    exists so future verbs cannot bypass it) ────────────────────────
 
-    def execute_irreversible(self, verb: str, detail: dict, *, confirmation, actuate: Optional[Callable] = None) -> None:
+    def execute_irreversible(
+        self, verb: str, detail: dict, *, confirmation, actuate: Callable | None = None
+    ) -> None:
         if verb not in IRREVERSIBLE_CLASSES:
             raise VerbValidationError(f"{verb!r} is not a registered irreversible class")
         expected = self.action_hash(verb, detail)
+        ts = confirmation.get("ts") if isinstance(confirmation, dict) else None
+        valid_ts = isinstance(ts, (int, float)) and not isinstance(ts, bool)
+        age_s = (time.time() - ts) if valid_ts else None
         ok = (
             isinstance(confirmation, dict)
             and confirmation.get("action_hash") == expected
-            and isinstance(confirmation.get("ts"), (int, float))
-            and (time.time() - confirmation["ts"]) <= CONFIRMATION_MAX_AGE_S
+            and age_s is not None
+            and 0 <= age_s <= CONFIRMATION_MAX_AGE_S
         )
         if not ok:
             self._record(verb, detail, phase="rejected")
             raise IrreversibleWithoutConfirmation(
-                f"{verb} requires a confirmation token <= {CONFIRMATION_MAX_AGE_S}s old bound to the exact action hash"
+                f"{verb} requires a confirmation token <= {CONFIRMATION_MAX_AGE_S}s old "
+                "bound to the exact action hash"
             )
         self._record(verb, detail, phase="ledgered")
         if actuate is not None:
