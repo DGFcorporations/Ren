@@ -162,3 +162,23 @@ def test_controller_captures_correction_and_applies_it_to_dictation(tmp_path, mo
     )
     draft = controller.accept_dictation("send deering the note", source="android")
     assert "Dearing" in draft.text
+
+
+def test_no_i_said_stores_word_level_correction_from_multi_word_transcript(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("WREN_MEMORY_DB", str(tmp_path / "mem.db"))
+    monkeypatch.setenv("WREN_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    controller = WrenController(stt_provider="mock")
+    controller.last_transcript = "send deering the note to bob"
+
+    reply = controller.converse("no, I said Dearing", source="voice")
+    assert 'use "Dearing" instead of "deering"' in reply
+    assert controller.last_transcript == "send Dearing the note to bob"
+
+    rows = controller.memory.corrections()
+    assert len(rows) == 1
+    assert rows[0]["heard"] == "deering"
+    assert rows[0]["intended"] == "Dearing"
+    assert controller.memory.lookup_correction("send deering the note to bob") is None

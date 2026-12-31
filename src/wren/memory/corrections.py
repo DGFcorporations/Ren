@@ -67,6 +67,28 @@ def _scan(value: str, field: str) -> str:
     return redacted
 
 
+def infer_word_correction(transcript: str, intended: str) -> tuple[str, str]:
+    """Find the word span in a transcript that an intended phrase corrects."""
+    words = list(re.finditer(r"\S+", (transcript or "").strip()))
+    intended_clean = (intended or "").strip()
+    if not words or not intended_clean:
+        return (transcript or "").strip(), intended_clean
+    target = intended_clean.lower()
+    target_count = len(target.split())
+    best: tuple[float, str] | None = None
+    max_size = min(len(words), max(target_count + 1, 2))
+    for size in range(1, max_size + 1):
+        for start in range(0, len(words) - size + 1):
+            span = " ".join(m.group(0) for m in words[start:start + size])
+            span_clean = span.strip(".,!?;:\"'")
+            ratio = difflib.SequenceMatcher(None, span_clean.lower(), target).ratio()
+            ratio -= 0.05 * abs(size - target_count)
+            if best is None or ratio > best[0]:
+                best = (ratio, span_clean)
+    heard = best[1] if best is not None and best[0] > 0.2 else words[-1].group(0)
+    return heard.strip(".,!?;:\"'").lower(), intended_clean
+
+
 def capture_correction(
     memory: Any,
     heard: str,

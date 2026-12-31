@@ -19,6 +19,7 @@ from wren.memory.corrections import (
     apply_memory_corrections,
     capture_correction,
     classify_correction,
+    infer_word_correction,
 )
 from wren.memory.store import MemoryStore
 from wren.screen.inspector import ScreenContext, ScreenInspector
@@ -813,7 +814,12 @@ class WrenController:
         except ValueError as exc:
             return f"I didn't store that correction: {exc}"
         fixed = apply_memory_corrections(self.memory, heard)
-        self.last_transcript = fixed
+        if self.last_transcript:
+            self.last_transcript = apply_memory_corrections(
+                self.memory, self.last_transcript, record=False
+            )
+        else:
+            self.last_transcript = fixed
         return f'Got it — I\'ll use "{fixed}" instead of "{heard}".'
 
     def delegate(self, agent: str, task: str) -> str:
@@ -894,9 +900,12 @@ class WrenController:
         # Speech-correction intent: 'no, I said Dearing' fixes the last transcript.
         m = self._MEANT_RE.match(cleaned)
         if m and self.last_transcript:
+            heard_word, intended_word = infer_word_correction(
+                self.last_transcript, m.group(1).strip()
+            )
             return self._note_turn(
                 cleaned,
-                self.correct_transcription(self.last_transcript, m.group(1).strip()),
+                self.correct_transcription(heard_word, intended_word),
                 source,
             )
 
