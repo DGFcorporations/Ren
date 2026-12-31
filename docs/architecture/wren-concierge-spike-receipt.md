@@ -71,3 +71,13 @@ owner-device run fails the gate.
   plane; the rest of the concierge slices continue without a phone shell.
 
 Device result: **not yet run** (no owner device attached to this session).
+
+## Deterministic ML & Cost
+
+- **Baseline:** Native Android Kotlin capability spike (`FloatingOrbService` + `MicService`); zero LLM calls during spike execution (`16 kHz` local PCM16 frame counting only, no audio leaves device).
+- **ML seam:** None — overlay window permission, foreground audio capture, and WebSocket reconnect timing are deterministic OS/network checks.
+- **Determinism:** Fixed reconnect intervals (3 s WebSocket retry, 1 s audio reopen) and static source contract tests (`test_shell_spike_contract.py`) behave identically on repeat runs.
+- **Data & eval:** Verified by 81 focused unit tests + Gradle `assembleDebug` (`BUILD SUCCESSFUL in 33s`); pending physical owner-device GO/NO-GO checklist.
+- **Cost target & measurement:** `$0.00` LLM cost for spike verification; zero cloud API calls introduced.
+- **Fallback:** If any owner-device checklist item fails, mark NO-GO and halt the phone-shell plane while desktop concierge slices proceed unaffected.
+- **Status:** Build verified; awaiting owner-device GO/NO-GO run.
