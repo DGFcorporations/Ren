@@ -15,3 +15,8 @@
 
 ## Build reproduction
 `cd shell/android/spike && ./build.sh` — hermetic, SDK-only, zero network, zero gradle.
+
+## VERDICT: GO — owner device acceptance 2026-12-30
+Device: Samsung Galaxy Z Fold 6. Overlay orb persistence, foreground-service
+lifecycle, and wake-lock behavior PROVEN on owner hardware. Shell technology
+gate PASSED — full shell build authorized on this foundation per contract slice 6.
