@@ -113,3 +113,13 @@ Start here, in order, strictly inside the File Blast Radius:
 2. Slice 2 — touch dispatcher + perception in Xvfb (tests first, hermetic, per plan-mode TDD loop).
 3. Memory slice 0 (inventory src/wren/memory/store.py) may run in parallel with slice 2 — it is independent.
 Per-slice discipline: failing test first, RED for the expected reason, minimal implementation inside blast radius, GREEN + zero regressions, atomic commit per slice. Contract amendments require owner approval — decline scope creep and note it.
+
+## Deterministic ML & Cost
+
+- **Baseline:** Deterministic X11 focus/tree checks and existing Gemini Live voice session; vision frames capped at ≤2 per consequential verb.
+- **ML seam:** None — action gating, focus verification, quota enforcement, and speech-correction lookup tables are deterministic inspectable rules (no new local ML model in this contract; voice/vision remain behind existing approved session APIs).
+- **Determinism:** Identical verb payload, focus-window ID, confirmation-token hash, and ordered correction table always yield the exact same ALLOW/ASK/REFUSE decision with zero random sampling.
+- **Data & eval:** Hermetic Xvfb unit suites (`test_touch_dispatcher.py`, `test_touch_perception.py`, `test_hands_bridge.py`, `test_memory_corrections.py`) with zero live model calls; weekly owner-correction recall tracked in shadow mode first.
+- **Cost target & measurement:** Zero extra LLM cost for non-consequential verbs (structural X11 checks only); measure voice minutes and vision-frame count per concierge session during week-1 shadow run with no unmeasured savings claims.
+- **Fallback:** If focus verification, screenshot-diff perception, or confirmation token check fails or times out, fail closed (no actuation) and narrate the block to the owner.
+- **Status:** Contract approved; deterministic rules active before any optional model check.
